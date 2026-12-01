@@ -2,6 +2,7 @@ from django.conf import settings
 from django.shortcuts import render, get_object_or_404
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.http import JsonResponse, HttpResponse
+from django.urls import reverse
 from django.views.decorators.http import require_POST, require_http_methods, require_GET
 from django.views.decorators.csrf import csrf_exempt
 from .models import Exam, ExamQuestion, ScheduledExam, ExamResult
@@ -169,6 +170,27 @@ def _run_compiler_job_in_sandbox(payload):
     return execute_compiler_job.apply_async(args=[payload]).get(
         timeout=settings.COMPILER_SANDBOX_WALL_TIMEOUT + 5
     )
+
+
+def _queue_compiler_job(request, payload, language):
+    from .compiler_tasks import execute_compiler_job
+
+    try:
+        result = execute_compiler_job.apply_async(args=[payload])
+    except Exception:
+        logger.exception("Could not queue %s compiler job", language)
+        return JsonResponse({
+            'success': False,
+            'error': 'The compiler is temporarily unavailable. Please try again shortly.',
+            'language': language,
+        }, status=503)
+
+    status_url = reverse('compiler_job_status', kwargs={'job_id': result.id})
+    return JsonResponse({
+        'job_id': result.id,
+        'status': 'queued',
+        'language': language,
+    }, status=202, headers={'Location': request.build_absolute_uri(status_url)})
 
 
 def run_code_with_input(code, language, input_data, timeout_seconds=3):
@@ -3410,6 +3432,13 @@ def compile_code_exam(request):
                             "hidden_test_cases": []
                         }
 
+                    if language == 'java' and settings.COMPILER_USE_SANDBOX:
+                        return _queue_compiler_job(request, {
+                            'code': code,
+                            'language': 'java',
+                            'test_cases': judge_payload,
+                        }, language)
+
                     judge_result = evaluate_code_with_test_cases(code, language, judge_payload)
                     verdict = judge_result.get('verdict', 'Wrong Answer')
                     passed = int(judge_result.get('passed', 0))
@@ -3464,28 +3493,11 @@ def compile_code_exam(request):
         # Java Execution
         elif language == 'java':
             if settings.COMPILER_USE_SANDBOX:
-                try:
-                    sandbox_result = _run_compiler_job_in_sandbox({
-                        'code': code,
-                        'language': 'java',
-                        'input': user_input,
-                    })
-                    details = sandbox_result.get('details', []) if isinstance(sandbox_result, dict) else []
-                    detail = details[0] if details else {}
-                    output = str(detail.get('got', '') or '')
-                    success = detail.get('status') == 'Pass'
-                    return JsonResponse({
-                        'success': success,
-                        'output': output if output else ('(no output)' if success else ''),
-                        'error': '' if success else output or 'Java execution failed in the compiler sandbox.',
-                        'verdict': sandbox_result.get('verdict') if isinstance(sandbox_result, dict) else None,
-                    }, status=200 if success else 400)
-                except Exception:
-                    logger.exception("Java compiler sandbox execution failed")
-                    return JsonResponse({
-                        'success': False,
-                        'error': 'Java compiler service is unavailable. Please try again shortly.',
-                    }, status=503)
+                return _queue_compiler_job(request, {
+                    'code': code,
+                    'language': 'java',
+                    'input': user_input,
+                }, language)
 
             javac_cmd = find_compiler('javac')
             java_cmd = find_compiler('java')
@@ -3859,11 +3871,11 @@ def compiler_job_status(request, job_id):
                 return JsonResponse(result_data)
             return JsonResponse({'success': True, 'output': str(result_data)})
         elif state == 'FAILURE':
-            err_msg = str(res.result) if res.result else 'Execution failed'
+            logger.error("Compiler job %s failed: %s", job_id, res.result)
             return JsonResponse({
                 'success': False,
                 'status': 'failure',
-                'error': err_msg
+                'error': 'The compiler could not complete this job. Please try again shortly.'
             })
         else:
             return JsonResponse({'status': state.lower(), 'job_id': job_id})
