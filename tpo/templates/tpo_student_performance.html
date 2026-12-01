@@ -5,7 +5,7 @@
 
 {% block extra_head %}
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
-<link rel="stylesheet" href="{% static 'css/tpo_student_performance.css' %}?v=5.0" nonce="{{ request.csp_nonce }}">
+<link rel="stylesheet" href="{% static 'css/tpo_student_performance.css' %}?v=5.1" nonce="{{ request.csp_nonce }}">
 {% endblock %}
 
 {% block content %}
@@ -449,7 +449,9 @@
   </div>
 </div>
 
-  <div id="tpo-config" data-result-detail-url="{% url 'admin_perf_result_detail' %}"></div>
+  <div id="tpo-config"
+       data-result-detail-url="{% url 'admin_perf_result_detail' %}"
+       data-result-detail-pdf-url="{% url 'admin_perf_result_detail_pdf' %}"></div>
 
   <!-- STUDENT DETAIL MODAL DRAWER -->
   <div id="detailModalBackdrop" class="detail-modal-backdrop hidden"></div>
@@ -459,7 +461,12 @@
         <h2 id="detailDrawerTitle" style="margin: 0; color: #0b2540;">Student Detailed Report</h2>
         <span class="badge" id="detailDrawerType" style="margin-top: 4px; display: inline-block;">EXAM</span>
       </div>
-      <button id="detailDrawerCloseBtn" type="button" class="drawer-close" aria-label="Close"><i class="fas fa-times"></i></button>
+      <div class="drawer-header-actions">
+        <button id="detailDownloadPdfBtn" type="button" class="btn-drawer-pdf" disabled title="Download complete Student Detailed Report as PDF">
+          <i class="fas fa-file-pdf"></i> Download PDF
+        </button>
+        <button id="detailDrawerCloseBtn" type="button" class="drawer-close" aria-label="Close"><i class="fas fa-times"></i></button>
+      </div>
     </div>
     
     <div class="drawer-content">
@@ -512,5 +519,5 @@
   window.perfChartData = JSON.parse('{{ chart_data_json|escapejs }}');
 </script>
 
-<script src="{% static 'js/tpo_student_performance.js' %}?v=5.0" nonce="{{ request.csp_nonce }}"></script>
+<script src="{% static 'js/tpo_student_performance.js' %}?v=5.1" nonce="{{ request.csp_nonce }}"></script>
 {% endblock %}

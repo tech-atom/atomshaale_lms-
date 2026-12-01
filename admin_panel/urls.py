@@ -23,7 +23,9 @@ urlpatterns = [
     path("admin/api/performance/tests/", views.admin_perf_tests, name="admin_perf_tests"),
     path("admin/api/performance/results/", views.admin_perf_results, name="admin_perf_results"),
     path("admin/api/performance/result-detail/", views.admin_perf_result_detail, name="admin_perf_result_detail"),
+    path("admin/api/performance/result-detail/pdf/", views.admin_perf_result_detail_pdf, name="admin_perf_result_detail_pdf"),
     path("admin/api/performance/download/", views.admin_perf_download, name="admin_perf_download"),
+    path("admin/api/performance/download-zip/", views.admin_perf_download_zip, name="admin_perf_download_zip"),
 
     # -------------------- Student Resumes --------------------
     path("admin/student-resumes/", views.admin_student_resume_page, name="admin_student_resumes"),

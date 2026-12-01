@@ -5,7 +5,7 @@
 
 {% block extra_head %}
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-<link rel="stylesheet" href="{% static 'css/admin_student_performance.css' %}">
+<link rel="stylesheet" href="{% static 'css/admin_student_performance.css' %}?v=2.0">
 <style>
   .performers-list {
     max-height: 250px;
@@ -327,6 +327,7 @@
 <div class="action-bar-wrapper" style="margin-top: 1.5rem; justify-content: flex-end; gap: 1rem;">
   <button id="downloadBtn" class="btn-secondary-glow"><i class="fas fa-file-excel"></i> Export Report (Excel)</button>
   <button id="downloadPdfBtn" class="btn-secondary-glow" style="background: linear-gradient(135deg, #e11d48, #be123c); border: none; color: white;"><i class="fas fa-file-pdf"></i> Export Report (PDF)</button>
+  <button id="downloadZipBtn" class="btn-secondary-glow" style="background: linear-gradient(135deg, #0f766e, #0d9488); border: none; color: white;" title="Download every student's complete Detailed PDF Report bundled in a single ZIP file"><i class="fas fa-file-archive"></i> Download All Reports (ZIP)</button>
 </div>
 
 <!-- RESULTS TABLE -->
@@ -367,7 +368,9 @@
      data-tests-url="{% url 'admin_perf_tests' %}"
      data-results-url="{% url 'admin_perf_results' %}"
      data-result-detail-url="{% url 'admin_perf_result_detail' %}"
+     data-result-detail-pdf-url="{% url 'admin_perf_result_detail_pdf' %}"
      data-download-url="{% url 'admin_perf_download' %}"
+     data-download-zip-url="{% url 'admin_perf_download_zip' %}"
      data-semesters-url="{% url 'get_semester_choices' %}"
      data-sections-url="{% url 'get_sections' %}">
 </div>
@@ -390,7 +393,12 @@
       <h2 id="detailDrawerTitle" style="margin: 0; color: #0b2540;">Student Detailed Report</h2>
       <span class="badge" id="detailDrawerType" style="margin-top: 4px; display: inline-block;">EXAM</span>
     </div>
-    <button id="detailDrawerCloseBtn" type="button" class="drawer-close" aria-label="Close"><i class="fas fa-times"></i></button>
+    <div class="drawer-header-actions">
+      <button id="detailDownloadPdfBtn" type="button" class="btn-drawer-pdf" disabled title="Download complete Student Detailed Report as PDF">
+        <i class="fas fa-file-pdf"></i> Download PDF
+      </button>
+      <button id="detailDrawerCloseBtn" type="button" class="drawer-close" aria-label="Close"><i class="fas fa-times"></i></button>
+    </div>
   </div>
   
   <div class="drawer-content">
@@ -451,11 +459,9 @@
       
       <!-- TOP INSTITUTION / DRIVE HEADER -->
       <div style="border: 1.5px solid #008037; border-radius: 8px; padding: 10px 16px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; background: #f0fdf4;">
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <div style="background: #008037; color: white; width: 28px; height: 28px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 14px;">
-            <i class="fas fa-graduation-cap"></i>
-          </div>
-          <span id="pdfCollegeHeader" style="font-weight: 800; font-size: 14px; color: #008037; letter-spacing: 0.5px; text-transform: uppercase;">ATOM LMS</span>
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <img src="{% static 'images/atom logo.png' %}" alt="ATOM Logo" style="height: 28px; width: auto; object-fit: contain;">
+          <span id="pdfCollegeHeader" style="font-weight: 800; font-size: 14px; color: #008037; letter-spacing: 0.5px; text-transform: uppercase; border-left: 1px solid #cbd5e1; padding-left: 10px;">ATOM LMS</span>
         </div>
         <div style="font-size: 10px; font-weight: 700; color: #166534; letter-spacing: 0.5px; text-transform: uppercase;">
           STUDENT PERFORMANCE & ANALYTICS REPORT
@@ -775,5 +781,5 @@
 
 {% block extra_scripts %}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
-<script src="{% static 'js/admin_student_performance.js' %}"></script>
+<script src="{% static 'js/admin_student_performance.js' %}?v=2.1"></script>
 {% endblock %}

@@ -268,6 +268,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const searchInput = document.getElementById("searchInput");
   const downloadBtn = document.getElementById("downloadBtn");
   const downloadPdfBtn = document.getElementById("downloadPdfBtn");
+  const downloadZipBtn = document.getElementById("downloadZipBtn");
   const toastContainer = document.querySelector(".toast-container") || document.body;
   const topicPanel = document.getElementById("topicStudentPanel");
   const topicPanelBackdrop = document.getElementById("topicPanelBackdrop");
@@ -917,6 +918,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const detailDrawer = document.getElementById("studentDetailDrawer");
   const detailBackdrop = document.getElementById("detailModalBackdrop");
   const detailCloseBtn = document.getElementById("detailDrawerCloseBtn");
+  const detailDownloadPdfBtn = document.getElementById("detailDownloadPdfBtn");
+  let activeDetailReport = { id: null, type: null, studentName: "" };
 
   const closeDetailDrawer = () => {
     if (detailDrawer && detailBackdrop) {
@@ -929,10 +932,61 @@ document.addEventListener("DOMContentLoaded", () => {
   if (detailCloseBtn) detailCloseBtn.addEventListener("click", closeDetailDrawer);
   if (detailBackdrop) detailBackdrop.addEventListener("click", closeDetailDrawer);
 
+  if (detailDownloadPdfBtn) {
+    detailDownloadPdfBtn.addEventListener("click", async () => {
+      if (!activeDetailReport.id || !activeDetailReport.type || !api.resultDetailPdfUrl) {
+        toast("Please open a student report first", "warning");
+        return;
+      }
+
+      const originalHtml = detailDownloadPdfBtn.innerHTML;
+      detailDownloadPdfBtn.disabled = true;
+      detailDownloadPdfBtn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Generating PDF...`;
+
+      try {
+        const pdfUrl = `${api.resultDetailPdfUrl}?type=${encodeURIComponent(activeDetailReport.type)}&id=${encodeURIComponent(activeDetailReport.id)}`;
+        const resp = await fetch(pdfUrl, { credentials: "same-origin" });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+
+        const blob = await resp.blob();
+        let filename = `Student_Detailed_Report_${(activeDetailReport.studentName || "Student").replace(/[^a-zA-Z0-9_-]+/g, "_")}.pdf`;
+        const disposition = resp.headers.get("Content-Disposition") || "";
+        const match = disposition.match(/filename="?([^"]+)"?/i);
+        if (match && match[1]) {
+          filename = match[1];
+        }
+
+        const blobUrl = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1000);
+
+        toast("Student Detailed Report PDF downloaded successfully", "success");
+      } catch (err) {
+        console.error("Failed to download student detail PDF:", err);
+        toast("Failed to download Student Detailed Report PDF", "error");
+      } finally {
+        detailDownloadPdfBtn.innerHTML = originalHtml;
+        detailDownloadPdfBtn.disabled = !activeDetailReport.id;
+      }
+    });
+  }
+
   function fetchAndShowDetail(resultId, testType) {
     if (!api.resultDetailUrl) {
       toast("Error: Detail API URL not configured", "error");
       return;
+    }
+
+    activeDetailReport = { id: resultId, type: testType, studentName: "" };
+    if (detailDownloadPdfBtn) {
+      detailDownloadPdfBtn.disabled = true;
     }
     
     const container = document.getElementById("drawerQuestionContainer");
@@ -950,6 +1004,10 @@ document.addEventListener("DOMContentLoaded", () => {
         return res.json();
       })
       .then(data => {
+        activeDetailReport.studentName = data.student?.name || "Student";
+        if (detailDownloadPdfBtn) {
+          detailDownloadPdfBtn.disabled = false;
+        }
         document.getElementById("detailDrawerType").textContent = data.test_type;
         document.getElementById("detailStudentName").textContent = data.student.name;
         document.getElementById("detailStudentUsn").textContent = data.student.usn;
@@ -1179,6 +1237,82 @@ document.addEventListener("DOMContentLoaded", () => {
         console.error(err);
         toast("Failed to generate PDF report", "error");
       });
+    });
+  }
+
+  /* ---------------- BULK STUDENT REPORTS ZIP DOWNLOAD ---------------- */
+  if (downloadZipBtn) {
+    downloadZipBtn.addEventListener("click", async () => {
+      const { college, type, test } = selects;
+      const selectedCourses = courseMultiselect ? courseMultiselect.getValues() : [];
+      const selectedSections = sectionMultiselect ? sectionMultiselect.getValues() : [];
+      const selectedYears = yearMultiselect ? yearMultiselect.getValues() : [];
+      const selectedSemesters = semesterMultiselect ? semesterMultiselect.getValues() : [];
+
+      const isPre = type.value === "pre_assessment";
+      const hasRequired = isPre
+        ? (college.value && selectedCourses.length > 0 && selectedYears.length > 0)
+        : (college.value && selectedCourses.length > 0 && selectedYears.length > 0 && selectedSemesters.length > 0 && selectedSections.length > 0);
+
+      if (!type.value || !hasRequired) {
+        toast("Please select all filters to download reports ZIP", "warning");
+        return;
+      }
+
+      if (!api.downloadZipUrl) {
+        toast("ZIP download URL not configured", "error");
+        return;
+      }
+
+      const originalHtml = downloadZipBtn.innerHTML;
+      downloadZipBtn.disabled = true;
+      downloadZipBtn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Preparing ZIP...`;
+      toast("Generating all student PDF reports in ZIP, please wait...", "info");
+
+      try {
+        const params = new URLSearchParams({
+          type: type.value,
+          college: college.value,
+          course: selectedCourses.join(","),
+          year: selectedYears.join(","),
+          semester: selectedSemesters.join(","),
+          section: selectedSections.join(","),
+          test: test.value,
+        });
+
+        const resp = await fetch(`${api.downloadZipUrl}?${params}`, { credentials: "same-origin" });
+        if (!resp.ok) {
+          const errText = await resp.text().catch(() => "");
+          throw new Error(errText || `HTTP ${resp.status}`);
+        }
+
+        const blob = await resp.blob();
+        const collegeName = selects.college?.options[selects.college.selectedIndex]?.text || "Reports";
+        const cleanCollegeName = collegeName.replace(/[^a-zA-Z0-9_-]/g, "_");
+        let filename = `All_Student_Detailed_Reports_${cleanCollegeName}_${type.value}.zip`;
+        const disposition = resp.headers.get("Content-Disposition") || "";
+        const match = disposition.match(/filename="?([^"]+)"?/i);
+        if (match && match[1]) {
+          filename = match[1];
+        }
+
+        const blobUrl = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1000);
+
+        toast("All student reports downloaded as ZIP", "success");
+      } catch (err) {
+        console.error("Failed to download reports ZIP:", err);
+        toast(err.message && err.message.length < 80 ? err.message : "Failed to download reports ZIP", "error");
+      } finally {
+        downloadZipBtn.innerHTML = originalHtml;
+        downloadZipBtn.disabled = false;
+      }
     });
   }
 

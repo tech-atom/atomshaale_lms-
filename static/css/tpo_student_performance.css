@@ -975,6 +975,35 @@ body.dark-mode .search-box-wrap input {
   background: #e2e8f0;
   color: #0b2540;
 }
+.drawer-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.btn-drawer-pdf {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: none;
+  background: linear-gradient(135deg, #e11d48, #be123c);
+  color: #ffffff;
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(225, 29, 72, 0.25);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+.btn-drawer-pdf:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(225, 29, 72, 0.35);
+}
+.btn-drawer-pdf:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .drawer-content {
   flex: 1;
   overflow-y: auto;

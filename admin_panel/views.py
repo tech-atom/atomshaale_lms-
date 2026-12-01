@@ -1012,6 +1012,214 @@ def is_admin_or_tpo(user):
     return user.is_authenticated and user.role in ('admin', 'tpo')
 
 
+def _parse_code_answer(ans_str):
+    """Parse JSON-encoded coding response if present."""
+    if not ans_str:
+        return None
+    try:
+        parsed = json.loads(ans_str)
+        if isinstance(parsed, dict) and "code" in parsed:
+            return {
+                "code": parsed.get("code", ""),
+                "language": parsed.get("language", "python"),
+            }
+    except Exception:
+        pass
+    return None
+
+
+def _build_question_breakdown(questions, raw_breakdown, unanswered_label="— (Unanswered)"):
+    """Build ordered question-by-question breakdown dicts for ExamResult or PracticeResult."""
+    question_map = {str(q.id): q for q in questions}
+    breakdown_map = {}
+    for item in (raw_breakdown or []):
+        if isinstance(item, dict):
+            q_id = str(item.get("question_id") or "")
+            if q_id:
+                breakdown_map[q_id] = item
+
+    breakdown_data = []
+    seen_ids = set()
+
+    def _entry_from_item(q_id, q_obj, item):
+        ans_str = item.get("student_answer") or item.get("answer") or ""
+        return {
+            "question_id": q_id,
+            "question_text": q_obj.question_text if q_obj else "Question text not available",
+            "type": item.get("type") or (q_obj.type if q_obj else "N/A"),
+            "max_marks": q_obj.marks if q_obj else None,
+            "student_answer": ans_str,
+            "parsed_code": _parse_code_answer(ans_str),
+            "correct_answer": item.get("correct_answer") or (q_obj.correct_answer if q_obj else "N/A"),
+            "correct": item.get("correct", False),
+            "marks_awarded": item.get("marks_awarded", 0),
+            "verdict": item.get("verdict") or ("Accepted" if item.get("correct") else "Wrong Answer"),
+            "passed": item.get("passed", 0),
+            "total": item.get("total", 0),
+            "test_results": item.get("test_results") or [],
+        }
+
+    for q in questions:
+        q_id = str(q.id)
+        seen_ids.add(q_id)
+        item = breakdown_map.get(q_id)
+        if item is not None:
+            breakdown_data.append(_entry_from_item(q_id, q, item))
+        else:
+            breakdown_data.append({
+                "question_id": q_id,
+                "question_text": q.question_text,
+                "type": q.type,
+                "max_marks": q.marks,
+                "student_answer": unanswered_label,
+                "parsed_code": None,
+                "correct_answer": q.correct_answer if q.type in ["MCQ", "TF"] else "—",
+                "correct": False,
+                "marks_awarded": 0,
+                "verdict": "Completed",
+                "passed": 0,
+                "total": 0,
+                "test_results": [],
+            })
+
+    for item in (raw_breakdown or []):
+        if isinstance(item, dict):
+            q_id = str(item.get("question_id") or "")
+            if q_id and q_id not in seen_ids:
+                breakdown_data.append(_entry_from_item(q_id, question_map.get(q_id), item))
+
+    return breakdown_data
+
+
+def _build_perf_result_detail_data(ttype, result_id, prefetched_result=None, questions_cache=None):
+    """
+    Build the complete Student Detailed Report payload for an ExamResult or PracticeResult.
+    Shared by both the JSON detail API, single PDF download, and bulk ZIP PDF export.
+    """
+    if ttype in ("exam", "pre_assessment"):
+        if prefetched_result is not None:
+            result = prefetched_result
+        else:
+            result = get_object_or_404(
+                ExamResult.objects.select_related(
+                    "student", "student__user", "student__college", "student__course", "student__section",
+                    "exam", "pre_assessment", "pre_assessment__exam", "scheduled_exam",
+                ),
+                id=result_id,
+            )
+        exam_obj = result.exam or (result.pre_assessment.exam if result.pre_assessment else None)
+        test_title = result.exam_title or (exam_obj.title if exam_obj else "N/A")
+        passing_marks = float(exam_obj.passing_marks) if (exam_obj and exam_obj.passing_marks) else 0.0
+        if exam_obj:
+            cache_key = ("exam", exam_obj.id)
+            if questions_cache is not None and cache_key in questions_cache:
+                exam_questions = questions_cache[cache_key]
+            else:
+                exam_questions = list(ExamQuestion.objects.filter(exam=exam_obj))
+                if questions_cache is not None:
+                    questions_cache[cache_key] = exam_questions
+        else:
+            exam_questions = []
+        unanswered_label = (
+            "— (Recorded in final score)" if (result.attempted_questions or 0) > 0 else "— (Unanswered)"
+        )
+        breakdown_data = _build_question_breakdown(exam_questions, result.question_wise_breakdown, unanswered_label)
+    elif ttype == "practice":
+        if prefetched_result is not None:
+            result = prefetched_result
+        else:
+            result = get_object_or_404(
+                PracticeResult.objects.select_related(
+                    "student", "student__user", "student__college", "student__course", "student__section",
+                    "practice_test",
+                ),
+                id=result_id,
+            )
+        test_title = result.practice_title or (result.practice_test.title if result.practice_test else "N/A")
+        passing_marks = float(result.practice_test.passing_marks) if (result.practice_test and result.practice_test.passing_marks) else 0.0
+        if result.practice_test:
+            cache_key = ("practice", result.practice_test_id)
+            if questions_cache is not None and cache_key in questions_cache:
+                practice_questions = questions_cache[cache_key]
+            else:
+                practice_questions = list(PracticeQuestion.objects.filter(practice_test=result.practice_test))
+                if questions_cache is not None:
+                    questions_cache[cache_key] = practice_questions
+        else:
+            practice_questions = []
+        breakdown_data = _build_question_breakdown(practice_questions, result.question_wise_breakdown)
+    else:
+        raise ValueError("Invalid test type")
+
+    student = result.student
+    if student:
+        mobile = getattr(student, "phone", None) or (
+            str(student.user.mobile_number) if student.user and getattr(student.user, "mobile_number", None) else None
+        )
+        student_data = {
+            "name": _student_name(student),
+            "usn": student.usn or "N/A",
+            "email": student.user.email if (student.user and student.user.email) else "N/A",
+            "phone": mobile or "N/A",
+            "college": student.college.name if student.college else "N/A",
+            "course": student.course.name if student.course else "N/A",
+            "semester": student.semester,
+            "year": student.year,
+            "section": student.section.name if student.section else "N/A",
+            "custom_data": {},
+        }
+    else:
+        student_data = {
+            "name": getattr(result, "candidate_name", "N/A") or "N/A",
+            "usn": getattr(result, "candidate_usn", "N/A") or "N/A",
+            "email": getattr(result, "candidate_email", "N/A") or "N/A",
+            "phone": getattr(result, "candidate_phone", "N/A") or "N/A",
+            "college": getattr(result, "candidate_college", "N/A") or "N/A",
+            "course": getattr(result, "candidate_course", "N/A") or "N/A",
+            "semester": getattr(result, "candidate_sem", "N/A") or "N/A",
+            "year": getattr(result, "candidate_year", "N/A") or "N/A",
+            "section": "N/A",
+            "custom_data": getattr(result, "candidate_custom_data", {}) or {},
+        }
+
+    time_taken_str = "N/A"
+    if result.time_taken:
+        total_seconds = int(result.time_taken.total_seconds())
+        mins = total_seconds // 60
+        secs = total_seconds % 60
+        time_taken_str = f"{mins}m {secs}s"
+
+    response_data = {
+        "student": student_data,
+        "test_title": test_title,
+        "test_type": ttype.upper(),
+        "total_marks": result.total_marks,
+        "marks_obtained": result.marks_obtained,
+        "passing_marks": passing_marks,
+        "percentage": round((result.marks_obtained / result.total_marks * 100.0) if result.total_marks else 0.0, 2),
+        "status": "Pass" if result.marks_obtained >= passing_marks else "Fail",
+        "attempted_questions": result.attempted_questions,
+        "correct_answers": result.correct_answers,
+        "wrong_answers": result.wrong_answers,
+        "time_taken": time_taken_str,
+        "submitted_at": localtime(result.submitted_at).strftime("%Y-%m-%d %I:%M %p"),
+        "question_wise_breakdown": breakdown_data,
+    }
+
+    if ttype in ("exam", "pre_assessment"):
+        response_data.update({
+            "tab_switch_count": getattr(result, "tab_switch_count", 0),
+            "submission_mode": _submission_mode_for_exam(result),
+            "device_info": getattr(result, "device_info", "") or "-",
+            "device_type": getattr(result, "device_type", "") or "-",
+            "os_name": getattr(result, "os_name", "") or "-",
+            "browser_name": getattr(result, "browser_name", "") or "-",
+            "ip_address": getattr(result, "ip_address", "") or "-",
+        })
+
+    return response_data
+
+
 @login_required
 @user_passes_test(is_admin_or_tpo)
 def admin_perf_result_detail(request):
@@ -1025,287 +1233,152 @@ def admin_perf_result_detail(request):
         return JsonResponse({"error": "Missing parameters"}, status=400)
 
     try:
-        if ttype in ("exam", "pre_assessment"):
-            result = get_object_or_404(ExamResult.objects.select_related("student", "exam", "pre_assessment", "pre_assessment__exam"), id=result_id)
-            exam_obj = result.exam or (result.pre_assessment.exam if result.pre_assessment else None)
-            test_title = result.exam_title or (exam_obj.title if exam_obj else "N/A")
-            passing_marks = float(exam_obj.passing_marks) if (exam_obj and exam_obj.passing_marks) else 0.0
-            
-            # Fetch exam questions to map the text
-            exam_questions = list(ExamQuestion.objects.filter(exam=exam_obj)) if exam_obj else []
-            question_map = {str(q.id): q for q in exam_questions}
-            
-            breakdown_map = {}
-            for item in (result.question_wise_breakdown or []):
-                if isinstance(item, dict):
-                    q_id = str(item.get("question_id") or "")
-                    if q_id:
-                        breakdown_map[q_id] = item
-
-            breakdown_data = []
-            seen_ids = set()
-
-            # Iterate through exam_questions in natural exam order
-            for q in exam_questions:
-                q_id = str(q.id)
-                seen_ids.add(q_id)
-                item = breakdown_map.get(q_id)
-
-                if item is not None:
-                    ans_str = item.get("student_answer") or item.get("answer") or ""
-                    parsed_code = None
-                    if ans_str:
-                        try:
-                            import json
-                            parsed = json.loads(ans_str)
-                            if isinstance(parsed, dict) and "code" in parsed:
-                                parsed_code = {
-                                    "code": parsed.get("code", ""),
-                                    "language": parsed.get("language", "python")
-                                }
-                        except Exception:
-                            pass
-
-                    breakdown_data.append({
-                        "question_id": q_id,
-                        "question_text": q.question_text if q else "Question text not available",
-                        "type": item.get("type") or (q.type if q else "N/A"),
-                        "student_answer": ans_str,
-                        "parsed_code": parsed_code,
-                        "correct_answer": item.get("correct_answer") or (q.correct_answer if q else "N/A"),
-                        "correct": item.get("correct", False),
-                        "marks_awarded": item.get("marks_awarded", 0),
-                        "verdict": item.get("verdict") or ("Accepted" if item.get("correct") else "Wrong Answer"),
-                        "passed": item.get("passed", 0),
-                        "total": item.get("total", 0),
-                        "test_results": item.get("test_results") or [],
-                    })
-                else:
-                    # Fallback for historical results where only some questions were captured in breakdown JSON
-                    breakdown_data.append({
-                        "question_id": q_id,
-                        "question_text": q.question_text,
-                        "type": q.type,
-                        "student_answer": "— (Recorded in final score)" if (result.attempted_questions or 0) > 0 else "— (Unanswered)",
-                        "parsed_code": None,
-                        "correct_answer": q.correct_answer if q.type in ["MCQ", "TF"] else "—",
-                        "correct": False,
-                        "marks_awarded": 0,
-                        "verdict": "Completed",
-                        "passed": 0,
-                        "total": 0,
-                        "test_results": [],
-                    })
-
-            # Append any leftover breakdown items (e.g. dynamic questions)
-            for item in (result.question_wise_breakdown or []):
-                if isinstance(item, dict):
-                    q_id = str(item.get("question_id") or "")
-                    if q_id and q_id not in seen_ids:
-                        q_obj = question_map.get(q_id)
-                        ans_str = item.get("student_answer") or item.get("answer") or ""
-                        parsed_code = None
-                        if ans_str:
-                            try:
-                                import json
-                                parsed = json.loads(ans_str)
-                                if isinstance(parsed, dict) and "code" in parsed:
-                                    parsed_code = {
-                                        "code": parsed.get("code", ""),
-                                        "language": parsed.get("language", "python")
-                                    }
-                            except Exception:
-                                pass
-
-                        breakdown_data.append({
-                            "question_id": q_id,
-                            "question_text": q_obj.question_text if q_obj else "Question text not available",
-                            "type": item.get("type") or (q_obj.type if q_obj else "N/A"),
-                            "student_answer": ans_str,
-                            "parsed_code": parsed_code,
-                            "correct_answer": item.get("correct_answer") or (q_obj.correct_answer if q_obj else "N/A"),
-                            "correct": item.get("correct", False),
-                            "marks_awarded": item.get("marks_awarded", 0),
-                            "verdict": item.get("verdict") or ("Accepted" if item.get("correct") else "Wrong Answer"),
-                            "passed": item.get("passed", 0),
-                            "total": item.get("total", 0),
-                            "test_results": item.get("test_results") or [],
-                        })
-
-        elif ttype == "practice":
-            result = get_object_or_404(PracticeResult.objects.select_related("student", "practice_test"), id=result_id)
-            test_title = result.practice_title or (result.practice_test.title if result.practice_test else "N/A")
-            passing_marks = float(result.practice_test.passing_marks) if (result.practice_test and result.practice_test.passing_marks) else 0.0
-            
-            # Fetch practice questions
-            practice_questions = list(PracticeQuestion.objects.filter(practice_test=result.practice_test)) if result.practice_test else []
-            question_map = {str(q.id): q for q in practice_questions}
-            
-            breakdown_map = {}
-            for item in (result.question_wise_breakdown or []):
-                if isinstance(item, dict):
-                    q_id = str(item.get("question_id") or "")
-                    if q_id:
-                        breakdown_map[q_id] = item
-
-            breakdown_data = []
-            seen_ids = set()
-
-            for q in practice_questions:
-                q_id = str(q.id)
-                seen_ids.add(q_id)
-                item = breakdown_map.get(q_id)
-
-                if item is not None:
-                    ans_str = item.get("student_answer") or item.get("answer") or ""
-                    parsed_code = None
-                    if ans_str:
-                        try:
-                            import json
-                            parsed = json.loads(ans_str)
-                            if isinstance(parsed, dict) and "code" in parsed:
-                                parsed_code = {
-                                    "code": parsed.get("code", ""),
-                                    "language": parsed.get("language", "python")
-                                }
-                        except Exception:
-                            pass
-
-                    breakdown_data.append({
-                        "question_id": q_id,
-                        "question_text": q.question_text if q else "Question text not available",
-                        "type": item.get("type") or (q.type if q else "N/A"),
-                        "student_answer": ans_str,
-                        "parsed_code": parsed_code,
-                        "correct_answer": item.get("correct_answer") or (q.correct_answer if q else "N/A"),
-                        "correct": item.get("correct", False),
-                        "marks_awarded": item.get("marks_awarded", 0),
-                        "verdict": item.get("verdict") or ("Accepted" if item.get("correct") else "Wrong Answer"),
-                        "passed": item.get("passed", 0),
-                        "total": item.get("total", 0),
-                    })
-                else:
-                    breakdown_data.append({
-                        "question_id": q_id,
-                        "question_text": q.question_text,
-                        "type": q.type,
-                        "student_answer": "— (Unanswered)",
-                        "parsed_code": None,
-                        "correct_answer": q.correct_answer if q.type in ["MCQ", "TF"] else "—",
-                        "correct": False,
-                        "marks_awarded": 0,
-                        "verdict": "Completed",
-                        "passed": 0,
-                        "total": 0,
-                    })
-
-            for item in (result.question_wise_breakdown or []):
-                if isinstance(item, dict):
-                    q_id = str(item.get("question_id") or "")
-                    if q_id and q_id not in seen_ids:
-                        q_obj = question_map.get(q_id)
-                        ans_str = item.get("student_answer") or item.get("answer") or ""
-                        parsed_code = None
-                        if ans_str:
-                            try:
-                                import json
-                                parsed = json.loads(ans_str)
-                                if isinstance(parsed, dict) and "code" in parsed:
-                                    parsed_code = {
-                                        "code": parsed.get("code", ""),
-                                        "language": parsed.get("language", "python")
-                                    }
-                            except Exception:
-                                pass
-
-                        breakdown_data.append({
-                            "question_id": q_id,
-                            "question_text": q_obj.question_text if q_obj else "Question text not available",
-                            "type": item.get("type") or (q_obj.type if q_obj else "N/A"),
-                            "student_answer": ans_str,
-                            "parsed_code": parsed_code,
-                            "correct_answer": item.get("correct_answer") or (q_obj.correct_answer if q_obj else "N/A"),
-                            "correct": item.get("correct", False),
-                            "marks_awarded": item.get("marks_awarded", 0),
-                            "verdict": item.get("verdict") or ("Accepted" if item.get("correct") else "Wrong Answer"),
-                            "passed": item.get("passed", 0),
-                            "total": item.get("total", 0),
-                        })
-        else:
-            return JsonResponse({"error": "Invalid test type"}, status=400)
-
-        # Basic student details
-        student = result.student
-        if student:
-            student_data = {
-                "name": _student_name(student),
-                "usn": student.usn or "N/A",
-                "email": student.user.email if (student.user and student.user.email) else "N/A",
-                "phone": getattr(student, "phone", "N/A") or "N/A",
-                "college": student.college.name if student.college else "N/A",
-                "course": student.course.name if student.course else "N/A",
-                "semester": student.semester,
-                "year": student.year,
-                "section": student.section.name if student.section else "N/A",
-                "custom_data": {},
-            }
-        else:
-            student_data = {
-                "name": getattr(result, "candidate_name", "N/A") or "N/A",
-                "usn": getattr(result, "candidate_usn", "N/A") or "N/A",
-                "email": getattr(result, "candidate_email", "N/A") or "N/A",
-                "phone": getattr(result, "candidate_phone", "N/A") or "N/A",
-                "college": getattr(result, "candidate_college", "N/A") or "N/A",
-                "course": getattr(result, "candidate_course", "N/A") or "N/A",
-                "semester": getattr(result, "candidate_sem", "N/A") or "N/A",
-                "year": getattr(result, "candidate_year", "N/A") or "N/A",
-                "section": "N/A",
-                "custom_data": getattr(result, "candidate_custom_data", {}) or {},
-            }
-
-        # Format time taken
-        time_taken_str = "N/A"
-        if result.time_taken:
-            total_seconds = int(result.time_taken.total_seconds())
-            mins = total_seconds // 60
-            secs = total_seconds % 60
-            time_taken_str = f"{mins}m {secs}s"
-
-        response_data = {
-            "student": student_data,
-            "test_title": test_title,
-            "test_type": ttype.upper(),
-            "total_marks": result.total_marks,
-            "marks_obtained": result.marks_obtained,
-            "passing_marks": passing_marks,
-            "percentage": round((result.marks_obtained / result.total_marks * 100.0) if result.total_marks else 0.0, 2),
-            "status": "Pass" if result.marks_obtained >= passing_marks else "Fail",
-            "attempted_questions": result.attempted_questions,
-            "correct_answers": result.correct_answers,
-            "wrong_answers": result.wrong_answers,
-            "time_taken": time_taken_str,
-            "submitted_at": localtime(result.submitted_at).strftime("%Y-%m-%d %I:%M %p"),
-            "question_wise_breakdown": breakdown_data,
-        }
-
-        if ttype in ("exam", "pre_assessment"):
-            response_data.update({
-                "tab_switch_count": getattr(result, "tab_switch_count", 0),
-                "submission_mode": _submission_mode_for_exam(result),
-                "device_info": getattr(result, "device_info", "") or "-",
-                "device_type": getattr(result, "device_type", "") or "-",
-                "os_name": getattr(result, "os_name", "") or "-",
-                "browser_name": getattr(result, "browser_name", "") or "-",
-                "ip_address": getattr(result, "ip_address", "") or "-",
-            })
-
+        response_data = _build_perf_result_detail_data(ttype, result_id)
         return JsonResponse(response_data)
-
+    except ValueError as e:
+        return JsonResponse({"error": str(e)}, status=400)
+    except Http404:
+        return JsonResponse({"error": "Result not found"}, status=404)
     except Exception as e:
         import logging
         logger = logging.getLogger(__name__)
         logger.exception("Error in admin_perf_result_detail API")
         return JsonResponse({"error": str(e)}, status=500)
+
+
+@login_required
+@user_passes_test(is_admin_or_tpo)
+def admin_perf_result_detail_pdf(request):
+    """
+    Download the complete Student Detailed Report as a formatted multi-page PDF.
+    """
+    from admin_panel.pdf_reports import generate_student_detail_pdf
+
+    ttype = request.GET.get("type")
+    result_id = request.GET.get("id")
+
+    if not ttype or not result_id:
+        return HttpResponse("Missing required parameters: type and id", status=400)
+
+    try:
+        detail_data = _build_perf_result_detail_data(ttype, result_id)
+        pdf_bytes = generate_student_detail_pdf(detail_data)
+
+        student = detail_data.get("student") or {}
+        identifier = student.get("usn") if student.get("usn") not in (None, "", "N/A") else student.get("name", "Student")
+        safe_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(identifier)).strip("_") or "Student"
+        safe_test = re.sub(r"[^A-Za-z0-9_-]+", "_", str(detail_data.get("test_title") or ttype)).strip("_") or "Report"
+        filename = f"Student_Detailed_Report_{safe_id}_{safe_test}.pdf"
+
+        response = HttpResponse(pdf_bytes, content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+    except ValueError as e:
+        return HttpResponse(str(e), status=400)
+    except Http404:
+        return HttpResponse("Result not found", status=404)
+    except Exception as e:
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.exception("Error generating Student Detailed Report PDF")
+        return HttpResponse(f"Failed to generate PDF report: {e}", status=500)
+
+
+@login_required
+@user_passes_test(is_admin)
+def admin_perf_download_zip(request):
+    """
+    Generate individual Student Detailed Report PDFs for every student matching the
+    selected performance filters and bundle them into a single ZIP download.
+    """
+    import zipfile
+    from io import BytesIO
+    from django.test.client import RequestFactory
+    from admin_panel.pdf_reports import generate_student_detail_pdf
+
+    ttype = request.GET.get("type")
+    if ttype not in ("practice", "exam", "pre_assessment"):
+        return HttpResponse("Invalid type", status=400)
+
+    rf = RequestFactory()
+    fake = rf.get("/fake", data=request.GET)
+    fake.user = request.user
+    res = admin_perf_results(fake)
+    data = json.loads(res.content.decode("utf-8"))
+    results = data.get("results", [])
+
+    if not results:
+        return HttpResponse("No student reports found for the selected filters.", status=404)
+
+    result_ids = [r.get("result_id") for r in results if r.get("result_id") is not None]
+    if not result_ids:
+        return HttpResponse("No student reports found for the selected filters.", status=404)
+
+    # Batch-fetch ORM objects in one query to avoid N+1 overhead
+    if ttype in ("exam", "pre_assessment"):
+        prefetched_map = {
+            obj.id: obj
+            for obj in ExamResult.objects.select_related(
+                "student", "student__user", "student__college", "student__course", "student__section",
+                "exam", "pre_assessment", "pre_assessment__exam", "scheduled_exam",
+            ).filter(id__in=result_ids)
+        }
+    else:
+        prefetched_map = {
+            obj.id: obj
+            for obj in PracticeResult.objects.select_related(
+                "student", "student__user", "student__college", "student__course", "student__section",
+                "practice_test",
+            ).filter(id__in=result_ids)
+        }
+
+    questions_cache = {}
+    used_filenames = set()
+    zip_buffer = BytesIO()
+
+    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for r_item in results:
+            rid = r_item.get("result_id")
+            prefetched_obj = prefetched_map.get(rid)
+            if not prefetched_obj:
+                continue
+
+            detail_data = _build_perf_result_detail_data(
+                ttype,
+                rid,
+                prefetched_result=prefetched_obj,
+                questions_cache=questions_cache,
+            )
+            pdf_bytes = generate_student_detail_pdf(detail_data)
+
+            student = detail_data.get("student") or {}
+            usn = student.get("usn") if student.get("usn") not in (None, "", "N/A") else ""
+            name = student.get("name") or "Student"
+            test_title = detail_data.get("test_title") or ttype
+
+            safe_usn = re.sub(r"[^A-Za-z0-9_-]+", "_", str(usn)).strip("_")
+            safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(name)).strip("_") or "Student"
+            safe_test = re.sub(r"[^A-Za-z0-9_-]+", "_", str(test_title)).strip("_")[:40] or "Report"
+
+            base_parts = [p for p in (safe_usn, safe_name, safe_test) if p]
+            base_name = "_".join(base_parts)
+            pdf_name = f"{base_name}.pdf"
+            counter = 2
+            while pdf_name.lower() in used_filenames:
+                pdf_name = f"{base_name}_{counter}.pdf"
+                counter += 1
+            used_filenames.add(pdf_name.lower())
+
+            zf.writestr(pdf_name, pdf_bytes)
+
+    zip_buffer.seek(0)
+    college_label = (results[0].get("college") or "College") if results else "College"
+    safe_college = re.sub(r"[^A-Za-z0-9_-]+", "_", str(college_label)).strip("_") or "College"
+    zip_filename = f"All_Student_Detailed_Reports_{safe_college}_{ttype}.zip"
+
+    response = HttpResponse(zip_buffer.getvalue(), content_type="application/zip")
+    response["Content-Disposition"] = f'attachment; filename="{zip_filename}"'
+    return response
 
 
 @login_required

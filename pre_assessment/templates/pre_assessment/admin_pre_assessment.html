@@ -953,7 +953,13 @@
           </label>
         </div>
       </div>
-      <button id="detailDrawerCloseBtn" type="button" class="drawer-close" aria-label="Close"><i class="fas fa-times"></i></button>
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <button id="detailDownloadPdfBtn" type="button" disabled title="Download complete Student Detailed Report as PDF"
+                style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; border: none; background: linear-gradient(135deg, #e11d48, #be123c); color: #ffffff; font-size: 0.85rem; font-weight: 700; cursor: pointer;">
+          <i class="fas fa-file-pdf"></i> Download PDF
+        </button>
+        <button id="detailDrawerCloseBtn" type="button" class="drawer-close" aria-label="Close"><i class="fas fa-times"></i></button>
+      </div>
     </div>
     
     <div class="drawer-content">
@@ -1539,11 +1545,49 @@ document.addEventListener('DOMContentLoaded', function() {
     }
   });
 
+  const detailDownloadPdfBtn = document.getElementById("detailDownloadPdfBtn");
+  let activePreDetailStudentName = "";
+
+  if (detailDownloadPdfBtn) {
+    detailDownloadPdfBtn.addEventListener("click", async () => {
+      if (!window.currentActiveReportId) return;
+      const originalHtml = detailDownloadPdfBtn.innerHTML;
+      detailDownloadPdfBtn.disabled = true;
+      detailDownloadPdfBtn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Generating PDF...`;
+      try {
+        const pdfUrl = `{% url 'admin_perf_result_detail_pdf' %}?type=exam&id=${encodeURIComponent(window.currentActiveReportId)}`;
+        const resp = await fetch(pdfUrl, { credentials: "same-origin" });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        let filename = `Student_Detailed_Report_${(activePreDetailStudentName || "Student").replace(/[^a-zA-Z0-9_-]+/g, "_")}.pdf`;
+        const disposition = resp.headers.get("Content-Disposition") || "";
+        const match = disposition.match(/filename="?([^"]+)"?/i);
+        if (match && match[1]) filename = match[1];
+        const blobUrl = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1000);
+      } catch (err) {
+        console.error("Failed to download student detail PDF:", err);
+        alert("Failed to download Student Detailed Report PDF.");
+      } finally {
+        detailDownloadPdfBtn.innerHTML = originalHtml;
+        detailDownloadPdfBtn.disabled = !window.currentActiveReportId;
+      }
+    });
+  }
+
   window.viewDetailedReport = async function(id, isSilent = false) {
     window.currentActiveReportId = id;
     const container = document.getElementById("drawerQuestionContainer");
     
     if (!isSilent) {
+      activePreDetailStudentName = "";
+      if (detailDownloadPdfBtn) detailDownloadPdfBtn.disabled = true;
       container.innerHTML = `<div class="drawer-loading"><i class="fas fa-spinner fa-spin"></i> Fetching detailed report from database...</div>`;
       
       if (detailDrawer && detailBackdrop) {
@@ -1564,6 +1608,9 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         return;
       }
+
+      activePreDetailStudentName = data.student?.name || "Student";
+      if (detailDownloadPdfBtn) detailDownloadPdfBtn.disabled = false;
 
       document.getElementById("detailDrawerType").textContent = data.test_type || "EXAM";
       document.getElementById("detailStudentName").textContent = data.student.name || "—";

@@ -135,10 +135,13 @@ document.addEventListener("DOMContentLoaded", function () {
   // --- Student Detailed Report Drawer JS Logic ---
   const configEl = document.getElementById("tpo-config");
   const resultDetailUrl = configEl ? configEl.dataset.resultDetailUrl : "";
+  const resultDetailPdfUrl = configEl ? configEl.dataset.resultDetailPdfUrl : "";
 
   const detailDrawer = document.getElementById("studentDetailDrawer");
   const detailBackdrop = document.getElementById("detailModalBackdrop");
   const detailCloseBtn = document.getElementById("detailDrawerCloseBtn");
+  const detailDownloadPdfBtn = document.getElementById("detailDownloadPdfBtn");
+  let activeDetailReport = { id: null, type: null, studentName: "" };
 
   const closeDetailDrawer = () => {
     if (detailDrawer && detailBackdrop) {
@@ -150,6 +153,39 @@ document.addEventListener("DOMContentLoaded", function () {
 
   if (detailCloseBtn) detailCloseBtn.addEventListener("click", closeDetailDrawer);
   if (detailBackdrop) detailBackdrop.addEventListener("click", closeDetailDrawer);
+
+  if (detailDownloadPdfBtn) {
+    detailDownloadPdfBtn.addEventListener("click", async () => {
+      if (!activeDetailReport.id || !activeDetailReport.type || !resultDetailPdfUrl) return;
+      const originalHtml = detailDownloadPdfBtn.innerHTML;
+      detailDownloadPdfBtn.disabled = true;
+      detailDownloadPdfBtn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Generating PDF...`;
+      try {
+        const pdfUrl = `${resultDetailPdfUrl}?type=${encodeURIComponent(activeDetailReport.type)}&id=${encodeURIComponent(activeDetailReport.id)}`;
+        const resp = await fetch(pdfUrl, { credentials: "same-origin" });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        let filename = `Student_Detailed_Report_${(activeDetailReport.studentName || "Student").replace(/[^a-zA-Z0-9_-]+/g, "_")}.pdf`;
+        const disposition = resp.headers.get("Content-Disposition") || "";
+        const match = disposition.match(/filename="?([^"]+)"?/i);
+        if (match && match[1]) filename = match[1];
+        const blobUrl = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 1000);
+      } catch (err) {
+        console.error("Failed to download student detail PDF:", err);
+        alert("Failed to download Student Detailed Report PDF.");
+      } finally {
+        detailDownloadPdfBtn.innerHTML = originalHtml;
+        detailDownloadPdfBtn.disabled = !activeDetailReport.id;
+      }
+    });
+  }
 
   const examLogsTable = document.getElementById("perfModalExamLogs");
   const practiceLogsTable = document.getElementById("perfModalPracticeLogs");
@@ -177,6 +213,9 @@ document.addEventListener("DOMContentLoaded", function () {
       console.error("Error: Detail API URL not configured");
       return;
     }
+
+    activeDetailReport = { id: resultId, type: testType, studentName: "" };
+    if (detailDownloadPdfBtn) detailDownloadPdfBtn.disabled = true;
     
     const container = document.getElementById("drawerQuestionContainer");
     container.innerHTML = `<div class="drawer-loading"><i class="fas fa-spinner fa-spin"></i> Fetching detailed report from database...</div>`;
@@ -193,6 +232,8 @@ document.addEventListener("DOMContentLoaded", function () {
         return res.json();
       })
       .then(data => {
+        activeDetailReport.studentName = data.student?.name || "Student";
+        if (detailDownloadPdfBtn) detailDownloadPdfBtn.disabled = false;
         document.getElementById("detailDrawerType").textContent = data.test_type;
         document.getElementById("detailStudentName").textContent = data.student.name;
         document.getElementById("detailStudentUsn").textContent = data.student.usn;
