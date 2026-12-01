@@ -367,7 +367,19 @@ echo "Hello, World!\\n";
         statusSpan.style.color = '#17a2b8';
 
         try {
-            const response = await fetch(this.apiEndpoint, {
+            const readCompilerResponse = async (response) => {
+                const contentType = response.headers.get('content-type') || '';
+                if (!contentType.toLowerCase().includes('application/json')) {
+                    throw new Error('The compiler service is temporarily unavailable. Please try again shortly.');
+                }
+                try {
+                    return await response.json();
+                } catch {
+                    throw new Error('The compiler service returned an invalid response. Please try again shortly.');
+                }
+            };
+
+            let response = await fetch(this.apiEndpoint, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -381,42 +393,48 @@ echo "Hello, World!\\n";
                 })
             });
 
+            let data;
             if (response.status === 202) {
-                const queued = await response.json();
+                const queued = await readCompilerResponse(response);
+                if (!queued.job_id) {
+                    throw new Error('The compiler could not start this job. Please try again shortly.');
+                }
                 const statusUrl = response.headers.get('Location')
                     || `${this.apiEndpoint}${queued.job_id}/`;
                 let completed = false;
 
                 for (let attempt = 0; attempt < 180; attempt += 1) {
                     await new Promise(resolve => setTimeout(resolve, 1000));
-                    const statusResponse = await fetch(statusUrl, {
-                        method: 'GET',
-                        headers: {'X-CSRFToken': this.getCSRFToken()}
-                    });
-                    const statusData = await statusResponse.json();
-                    if (statusData.status === 'queued' || statusData.status === 'pending' || statusData.status === 'started') {
+                    let statusResponse;
+                    try {
+                        statusResponse = await fetch(statusUrl, {
+                            method: 'GET',
+                            headers: {'X-CSRFToken': this.getCSRFToken()}
+                        });
+                    } catch {
+                        throw new Error('The compiler service is temporarily unavailable. Please try again shortly.');
+                    }
+                    const statusData = await readCompilerResponse(statusResponse);
+                    if (!statusResponse.ok) {
+                        throw new Error(statusData.error || 'The compiler service is temporarily unavailable. Please try again shortly.');
+                    }
+                    if (['queued', 'pending', 'received', 'started', 'retry'].includes(statusData.status)) {
                         statusSpan.textContent = `Compiler queue: ${statusData.status}`;
                         continue;
                     }
-                    response = new Response(JSON.stringify(statusData), {
-                        status: statusResponse.status,
-                        headers: {'Content-Type': 'application/json'}
-                    });
+                    data = statusData;
                     completed = true;
                     break;
                 }
 
                 if (!completed) {
-                    throw new Error('Compiler job timed out while waiting in the queue.');
+                    throw new Error('The compiler is taking longer than expected. Please try again shortly.');
                 }
-            }
-
-            const raw = await response.text();
-            let data = {};
-            try {
-                data = raw ? JSON.parse(raw) : {};
-            } catch {
-                data = { success: false, error: raw || `HTTP ${response.status}` };
+            } else {
+                data = await readCompilerResponse(response);
+                if (!response.ok && !data.error) {
+                    data.error = 'The compiler service is temporarily unavailable. Please try again shortly.';
+                }
             }
 
             const endTime = performance.now();
@@ -442,7 +460,7 @@ echo "Hello, World!\\n";
                 const verdict = this.renderJudgeResult(outputDiv, judgeData);
                 statusSpan.textContent = verdict;
                 statusSpan.style.color = verdict === 'Accepted' ? '#28a745' : '#dc3545';
-            } else if (data.success || data.output || data.error) {
+            } else if (data.success === true) {
                 let output = '';
 
                 // Show execution time
@@ -499,11 +517,11 @@ echo "Hello, World!\\n";
         } catch (error) {
             outputDiv.innerHTML = `<div class="output-error">
                 <div style="margin-bottom: 8px; font-weight: 600;">
-                    <i class="fas fa-wifi"></i> Network Error:
+                    <i class="fas fa-exclamation-circle"></i> Compiler unavailable:
                 </div>
                 <pre style="margin: 0;">${this.escapeHtml(error.toString())}</pre>
                 <hr style="border-color: #444; margin: 12px 0;">
-                <small style="color: #888;">Please check your internet connection and try again.</small>
+                <small style="color: #888;">Your code has not been evaluated. Please try again shortly.</small>
             </div>`;
             statusSpan.textContent = 'Error';
             statusSpan.style.color = '#dc3545';

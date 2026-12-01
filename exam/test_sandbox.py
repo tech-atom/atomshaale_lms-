@@ -12,6 +12,7 @@ from .views import (
     _has_java_runtime,
     compile_code_exam_sync,
     compile_code_exam,
+    compiler_job_status,
     evaluate_code_with_test_cases,
     find_compiler,
 )
@@ -118,13 +119,9 @@ class ProductionJavaJudgeTests(SimpleTestCase):
         self.assertEqual(payload['language'], 'java')
         self.assertEqual(payload['test_cases']['sample_test_cases'][0]['output'], '3')
 
-    @patch('exam.views._run_compiler_job_in_sandbox')
-    def test_java_run_code_uses_compiler_worker_without_question_id(self, run_sandboxed):
-        run_sandboxed.return_value = {
-            'success': True,
-            'verdict': 'Accepted',
-            'details': [{'status': 'Pass', 'got': 'Hello, World!'}],
-        }
+    @patch('exam.compiler_tasks.execute_compiler_job.apply_async')
+    def test_java_run_code_queues_worker_job_without_waiting(self, apply_async):
+        apply_async.return_value.id = 'job-123'
         request = RequestFactory().post(
             '/exam/api/compile-code/',
             data=json.dumps({
@@ -139,6 +136,62 @@ class ProductionJavaJudgeTests(SimpleTestCase):
         with self.settings(COMPILER_USE_SANDBOX=True):
             response = compile_code_exam(request)
 
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response['Location'], 'http://testserver/exam/api/compile-code/job-123/')
+        self.assertEqual(json.loads(response.content)['status'], 'queued')
+        self.assertEqual(
+            apply_async.call_args.kwargs['args'][0],
+            {
+                'code': 'public class Main { public static void main(String[] args) {} }',
+                'language': 'java',
+                'input': '',
+            },
+        )
+
+    @patch('exam.compiler_tasks.execute_compiler_job.apply_async')
+    @patch('exam.views.ExamQuestion.objects.filter')
+    def test_java_judge_queues_test_cases_without_waiting(self, filter_questions, apply_async):
+        filter_questions.return_value.first.return_value = type('Question', (), {
+            'test_cases': [{'input': '', 'output': 'Hello'}],
+            'expected_output': None,
+            'input_example': '',
+        })()
+        apply_async.return_value.id = 'judge-job'
+        request = RequestFactory().post(
+            '/exam/api/compile-code/',
+            data=json.dumps({
+                'code': 'public class Main { public static void main(String[] args) {} }',
+                'language': 'java',
+                'question_id': '42',
+            }),
+            content_type='application/json',
+        )
+        request.user = AnonymousUser()
+        request.session = {'pre_assessment_candidate': True}
+
+        with self.settings(COMPILER_USE_SANDBOX=True):
+            response = compile_code_exam(request)
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(
+            apply_async.call_args.kwargs['args'][0]['test_cases'],
+            [{'input': '', 'output': 'Hello'}],
+        )
+
+    @patch('celery.result.AsyncResult')
+    def test_failed_compiler_job_does_not_expose_internal_error(self, async_result):
+        async_result.return_value.state = 'FAILURE'
+        async_result.return_value.result = RuntimeError('private worker traceback')
+        request = RequestFactory().get('/exam/api/compile-code/job-123/')
+        request.user = AnonymousUser()
+        request.session = {'pre_assessment_candidate': True}
+
+        response = compiler_job_status(request, 'job-123')
+        data = json.loads(response.content)
+
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(json.loads(response.content)['success'])
-        self.assertEqual(run_sandboxed.call_args.args[0]['language'], 'java')
+        self.assertEqual(
+            data['error'],
+            'The compiler could not complete this job. Please try again shortly.',
+        )
+        self.assertNotIn('private worker traceback', data['error'])
