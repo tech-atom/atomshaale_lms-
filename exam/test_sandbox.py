@@ -3,6 +3,7 @@ import os
 import tempfile
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.http import HttpRequest
 from django.test import RequestFactory, SimpleTestCase
@@ -97,6 +98,17 @@ class CompilerDiscoveryTests(SimpleTestCase):
 
 
 class ProductionJavaJudgeTests(SimpleTestCase):
+    def test_compiler_task_uses_configured_project_celery_app(self):
+        from atomm_lms.celery import app as project_celery_app
+        from .compiler_tasks import execute_compiler_job
+
+        self.assertIs(execute_compiler_job.app, project_celery_app)
+        self.assertEqual(execute_compiler_job.app.conf.broker_url, settings.CELERY_BROKER_URL)
+        self.assertEqual(
+            execute_compiler_job.app.conf.result_backend,
+            settings.CELERY_RESULT_BACKEND,
+        )
+
     @patch('exam.compiler_tasks.execute_compiler_job.apply_async')
     def test_java_judge_uses_compiler_worker_in_production(self, apply_async):
         apply_async.return_value.get.return_value = {
@@ -178,7 +190,7 @@ class ProductionJavaJudgeTests(SimpleTestCase):
             [{'input': '', 'output': 'Hello'}],
         )
 
-    @patch('celery.result.AsyncResult')
+    @patch('atomm_lms.celery.app.AsyncResult')
     def test_failed_compiler_job_does_not_expose_internal_error(self, async_result):
         async_result.return_value.state = 'FAILURE'
         async_result.return_value.result = RuntimeError('private worker traceback')
