@@ -194,10 +194,11 @@ async function runCompiler(qId, expectedAnswer) {
             const statusUrl = response.headers.get('Location')
                 || `/exam/api/compile-code/${encodeURIComponent(queued.job_id)}/`;
             let completed = false;
-            for (let attempt = 0; attempt < 180; attempt += 1) {
+            for (let attempt = 0; attempt < 30; attempt += 1) {
                 await new Promise(resolve => setTimeout(resolve, 1000));
                 response = await fetch(statusUrl, {
                     method: 'GET',
+                    cache: 'no-store',
                     headers: {'X-CSRFToken': csrfToken}
                 });
                 resData = await readCompilerResponse(response);
@@ -211,7 +212,7 @@ async function runCompiler(qId, expectedAnswer) {
                 break;
             }
             if (!completed) {
-                throw new Error('The compiler is taking longer than expected. Please try again shortly.');
+                throw new Error('The compiler did not finish within 30 seconds. Please try again shortly.');
             }
         } else {
             resData = await readCompilerResponse(response);

@@ -403,7 +403,7 @@ echo "Hello, World!\\n";
                     || `${this.apiEndpoint}${queued.job_id}/`;
                 let completed = false;
 
-                for (let attempt = 0; attempt < 180; attempt += 1) {
+                for (let attempt = 0; attempt < 30; attempt += 1) {
                     await new Promise(resolve => setTimeout(resolve, 1000));
                     let statusResponse;
                     try {
@@ -429,7 +429,7 @@ echo "Hello, World!\\n";
                 }
 
                 if (!completed) {
-                    throw new Error('The compiler is taking longer than expected. Please try again shortly.');
+                    throw new Error('The compiler did not finish within 30 seconds. Please try again shortly.');
                 }
             } else {
                 data = await readCompilerResponse(response);
