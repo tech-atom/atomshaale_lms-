@@ -27,6 +27,19 @@ def main():
         subprocess.run(["docker", "build", "-t", IMAGE, "-f", "Compiler/sandbox/Dockerfile", "Compiler/sandbox"], cwd=ROOT, check=True)
         tests = [
             {"code": "print(2 + 3)", "language": "python", "input": ""},
+            {
+                "code": "import java.util.Scanner;\npublic class Main { public static void main(String[] args) { Scanner scanner = new Scanner(System.in); System.out.println(scanner.nextInt() * 2); } }",
+                "language": "java",
+                "test_cases": {
+                    "sample_test_cases": [
+                        {"input": "2", "output": "4"},
+                        {"input": "5", "output": "10"},
+                    ],
+                    "hidden_test_cases": [
+                        {"input": "9", "output": "18"},
+                    ],
+                },
+            },
             {"code": "while True: pass", "language": "python", "input": ""},
             {"code": "import urllib.request; urllib.request.urlopen('https://example.com')", "language": "python", "input": ""},
             {"code": "print('x' * 400000)", "language": "python", "input": ""},
@@ -34,8 +47,9 @@ def main():
         results = [run_docker(test) for test in tests]
         print(json.dumps(results, indent=2))
         assert results[0]["success"]
-        assert results[1]["verdict"] == "Time Limit Exceeded"
-        assert results[2]["verdict"] != "Accepted"
+        assert results[1]["success"] and results[1]["passed"] == 3
+        assert results[2]["verdict"] == "Time Limit Exceeded"
+        assert results[3]["verdict"] != "Accepted"
         return 0
     except FileNotFoundError:
         print("Docker CLI is not installed or Docker Desktop is unavailable", file=sys.stderr)

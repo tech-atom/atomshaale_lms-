@@ -77,18 +77,30 @@ def execute_case(code, language, stdin_data):
                 return result
             return limited_run([binary], stdin_data, cwd=workdir)
         if language == 'java':
-            import re
-            match = re.search(r'public\s+class\s+(\w+)', code)
-            if not match:
-                return 1, '', 'Java code must contain a public class declaration'
-            name = match.group(1)
-            source = os.path.join(workdir, name + '.java')
-            open(source, 'w', encoding='utf-8').write(code)
-            result = limited_run(['javac', source], '', cwd=workdir)
-            if result[0] != 0:
-                return result
-            return limited_run(['java', '-cp', workdir, name], stdin_data, cwd=workdir)
+            return next(execute_java_cases(code, [{'input': stdin_data}]))
         return 1, '', 'Language is not enabled in the sandbox image'
+
+
+def execute_java_cases(code, cases):
+    import re
+
+    match = re.search(r'public\s+class\s+(\w+)', code)
+    if not match:
+        yield 1, '', 'Java code must contain a public class declaration'
+        return
+
+    name = match.group(1)
+    with tempfile.TemporaryDirectory(dir='/workspace') as workdir:
+        source = os.path.join(workdir, name + '.java')
+        open(source, 'w', encoding='utf-8').write(code)
+        compile_result = limited_run(['javac', source], '', cwd=workdir)
+        if compile_result[0] != 0:
+            yield compile_result
+            return
+
+        for case in cases:
+            stdin_data = str(case.get('input', case.get('stdin', '')) or '') if isinstance(case, dict) else ''
+            yield limited_run(['java', '-cp', workdir, name], stdin_data, cwd=workdir)
 
 
 def main():
@@ -106,10 +118,24 @@ def main():
     details = []
     passed = 0
     terminal_status = None
+    if language.lower().strip() == 'java':
+        execution_results = execute_java_cases(code, cases)
+    else:
+        execution_results = (
+            execute_case(
+                code,
+                language,
+                str(case.get('input', case.get('stdin', '')) or '') if isinstance(case, dict) else '',
+            )
+            for case in cases
+        )
+
     for index, case in enumerate(cases):
         expected = case.get('output', case.get('expected_output')) if isinstance(case, dict) else None
-        stdin_data = str(case.get('input', case.get('stdin', '')) or '') if isinstance(case, dict) else ''
-        returncode, stdout, stderr = execute_case(code, language, stdin_data)
+        try:
+            returncode, stdout, stderr = next(execution_results)
+        except StopIteration:
+            break
         if returncode == -1:
             status = 'Time Limit Exceeded'
         elif returncode != 0:
