@@ -38,7 +38,7 @@ jobs:
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --parallel 1 --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml build web celery-email celery-compiler compiler-sync compiler-sandbox
 
             echo "Applying Database Migrations (using new image)..."
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml run --rm -T web python manage.py migrate --noinput
+            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml run --rm --interactive=false -T web python manage.py migrate --noinput
 
             echo "Updating Web and Celery Containers..."
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml up -d web celery-email celery-compiler compiler-sync
@@ -46,7 +46,7 @@ jobs:
             echo "Collecting and Syncing Static Files (from new image)..."
             sudo mkdir -p /opt/atomm_lms/staticfiles /opt/atomm_lms/staticfiles.next
             sudo rm -rf /opt/atomm_lms/staticfiles.next/*
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml run --rm -T --no-deps --user root web sh -ec '
+            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml run --rm --interactive=false -T --no-deps --user root web sh -ec '
               python -c "import os, django; os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"atomm_lms.settings\"); django.setup(); from django.core.management import call_command; from django.test.utils import override_settings; ctx = override_settings(STATIC_ROOT=\"/tmp/staticfiles\"); ctx.__enter__(); call_command(\"collectstatic\", interactive=False, clear=True)" >&2
               tar -C /tmp/staticfiles -cf - .
             ' | sudo tar -C /opt/atomm_lms/staticfiles.next -xf -
@@ -129,7 +129,7 @@ jobs:
 
             sudo mkdir -p /opt/atomm_lms/staticfiles /opt/atomm_lms/staticfiles.next
             sudo rm -rf /opt/atomm_lms/staticfiles.next/*
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml run --rm -T --no-deps --user root web sh -ec '
+            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml run --rm --interactive=false -T --no-deps --user root web sh -ec '
               python -c "import os, django; os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"atomm_lms.settings\"); django.setup(); from django.core.management import call_command; from django.test.utils import override_settings; ctx = override_settings(STATIC_ROOT=\"/tmp/staticfiles\"); ctx.__enter__(); call_command(\"collectstatic\", interactive=False, clear=True)" >&2
               tar -C /tmp/staticfiles -cf - .
             ' | sudo tar -C /opt/atomm_lms/staticfiles.next -xf -
