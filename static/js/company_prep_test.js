@@ -169,7 +169,7 @@ async function runCompiler(qId, expectedAnswer) {
     const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
     
     try {
-        const response = await fetch('/exam/api/compile-code/', {
+        let response = await fetch('/exam/api/compile-code/', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -177,8 +177,48 @@ async function runCompiler(qId, expectedAnswer) {
             },
             body: JSON.stringify(payload)
         });
-        
-        const resData = await response.json();
+
+        const readCompilerResponse = async (result) => {
+            const contentType = result.headers.get('content-type') || '';
+            if (!contentType.toLowerCase().includes('application/json')) {
+                throw new Error('The compiler service is temporarily unavailable. Please try again shortly.');
+            }
+            return result.json();
+        };
+        let resData;
+        if (response.status === 202) {
+            const queued = await readCompilerResponse(response);
+            if (!queued.job_id) {
+                throw new Error('The compiler could not start this job. Please try again shortly.');
+            }
+            const statusUrl = response.headers.get('Location')
+                || `/exam/api/compile-code/${encodeURIComponent(queued.job_id)}/`;
+            let completed = false;
+            for (let attempt = 0; attempt < 180; attempt += 1) {
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                response = await fetch(statusUrl, {
+                    method: 'GET',
+                    headers: {'X-CSRFToken': csrfToken}
+                });
+                resData = await readCompilerResponse(response);
+                if (!response.ok) {
+                    throw new Error(resData.error || 'The compiler service is temporarily unavailable. Please try again shortly.');
+                }
+                if (['queued', 'pending', 'received', 'started', 'retry'].includes(resData.status)) {
+                    continue;
+                }
+                completed = true;
+                break;
+            }
+            if (!completed) {
+                throw new Error('The compiler is taking longer than expected. Please try again shortly.');
+            }
+        } else {
+            resData = await readCompilerResponse(response);
+            if (!response.ok && !resData.error) {
+                throw new Error('The compiler service is temporarily unavailable. Please try again shortly.');
+            }
+        }
         
         if (resData.success) {
             const output = resData.output.trim();
@@ -204,7 +244,7 @@ async function runCompiler(qId, expectedAnswer) {
         
     } catch(err) {
         console.error("Compilation error:", err);
-        stdoutConsole.textContent = "Error: Connection to compiler endpoint failed.";
+        stdoutConsole.textContent = err.message || "Error: Connection to compiler endpoint failed.";
         stdoutConsole.style.color = '#f87171';
     }
 

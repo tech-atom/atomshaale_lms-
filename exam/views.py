@@ -3855,8 +3855,9 @@ def compiler_job_status(request, job_id):
         return HttpResponse("Unauthorized", status=401)
 
     try:
-        from celery.result import AsyncResult
-        res = AsyncResult(job_id)
+        from atomm_lms.celery import app as celery_app
+
+        res = celery_app.AsyncResult(job_id)
         state = res.state
 
         if state in ('PENDING', 'RECEIVED'):

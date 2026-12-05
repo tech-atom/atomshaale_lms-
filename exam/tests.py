@@ -182,3 +182,48 @@ class BulkUploadQuestionTests(TestCase):
         question = ExamQuestion.objects.get(exam=self.exam)
         self.assertEqual(question.test_cases[0]['input'], '')
         self.assertEqual(question.test_cases[0]['output'], '3')
+
+    def test_admin_can_add_mcq_true_false_and_descriptive_questions(self):
+        self.client.force_login(self.admin)
+        question_payloads = [
+            {
+                'question_text': 'Choose the correct option.',
+                'type': 'MCQ',
+                'options': json.dumps(['Option A', 'Option B']),
+                'correct_answer': 'Option B',
+            },
+            {
+                'question_text': 'The statement is true or false.',
+                'type': 'TF',
+                'options': '[]',
+                'correct_answer': 'True',
+            },
+            {
+                'question_text': 'Explain the topic.',
+                'type': 'DESC',
+                'options': '[]',
+                'correct_answer': '',
+                'expected_keywords': json.dumps(['topic']),
+                'min_characters': '100',
+            },
+        ]
+
+        for payload in question_payloads:
+            with self.subTest(question_type=payload['type']):
+                response = self.client.post(
+                    reverse('admin_add_question', kwargs={'exam_id': self.exam.id}),
+                    {
+                        'section_tag': '',
+                        'marks': '1',
+                        'negative_mark': '0',
+                        'test_cases': '[]',
+                        'input_example': '',
+                        'expected_output': '',
+                        'expected_keywords': '[]',
+                        'min_characters': '0',
+                        **payload,
+                    },
+                )
+
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertEqual(response.json()['status'], 'success')

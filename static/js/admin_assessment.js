@@ -3416,6 +3416,22 @@ const d = {
           </div>
         `;
 
+        const minCharactersGroup = document.createElement('div');
+        minCharactersGroup.className = 'q-form-group';
+        const minCharactersLabel = document.createElement('label');
+        minCharactersLabel.className = 'q-form-label';
+        minCharactersLabel.htmlFor = 'minCharacters';
+        minCharactersLabel.textContent = 'Minimum Response Characters *';
+        const minCharactersInput = document.createElement('input');
+        minCharactersInput.type = 'number';
+        minCharactersInput.id = 'minCharacters';
+        minCharactersInput.className = 'q-form-input';
+        minCharactersInput.min = '1';
+        minCharactersInput.required = true;
+        minCharactersInput.value = existing?.min_characters || 1;
+        minCharactersGroup.append(minCharactersLabel, minCharactersInput);
+        descWrap.appendChild(minCharactersGroup);
+
         const list = document.createElement('div');
         list.id = 'kw-list';
 
@@ -3523,6 +3539,7 @@ const d = {
       if (body.type === 'DESC') {
         body.expected_keywords = Array.from(document.querySelectorAll('.kw-input'))
           .map(x => x.value).filter(x => x);
+        body.min_characters = Number(document.getElementById('minCharacters')?.value) || 0;
       }
 
       const fd = new FormData();
