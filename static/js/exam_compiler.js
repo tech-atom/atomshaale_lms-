@@ -409,6 +409,7 @@ echo "Hello, World!\\n";
                     try {
                         statusResponse = await fetch(statusUrl, {
                             method: 'GET',
+                            cache: 'no-store',
                             headers: {'X-CSRFToken': this.getCSRFToken()}
                         });
                     } catch {

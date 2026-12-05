@@ -207,3 +207,15 @@ class ProductionJavaJudgeTests(SimpleTestCase):
             'The compiler could not complete this job. Please try again shortly.',
         )
         self.assertNotIn('private worker traceback', data['error'])
+
+    @patch('atomm_lms.celery.app.AsyncResult')
+    def test_pending_compiler_job_status_is_not_cached(self, async_result):
+        async_result.return_value.state = 'PENDING'
+        request = RequestFactory().get('/exam/api/compile-code/job-123/')
+        request.user = AnonymousUser()
+        request.session = {'pre_assessment_candidate': True}
+
+        response = compiler_job_status(request, 'job-123')
+
+        self.assertEqual(json.loads(response.content)['status'], 'queued')
+        self.assertIn('no-store', response['Cache-Control'])

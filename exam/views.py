@@ -5,6 +5,7 @@ from django.http import JsonResponse, HttpResponse
 from django.urls import reverse
 from django.views.decorators.http import require_POST, require_http_methods, require_GET
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.cache import never_cache
 from .models import Exam, ExamQuestion, ScheduledExam, ExamResult
 from .forms import ExamForm, ExamQuestionForm, ScheduleExamForm
 from .device_detector import parse_device_info
@@ -3847,6 +3848,7 @@ def compile_code_exam(request):
 
 @csrf_exempt
 @require_http_methods(["GET"])
+@never_cache
 def compiler_job_status(request, job_id):
     """
     Check the status and result of an asynchronous compiler Celery job.
