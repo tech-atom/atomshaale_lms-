@@ -35,13 +35,13 @@ jobs:
             git reset --hard origin/main
 
             echo "Building Updated Containers..."
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --parallel 1 --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml build web celery-email celery-compiler compiler-sandbox
+            sudo env DOCKER_GID="$DOCKER_GID" docker compose --parallel 1 --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml build web celery-email celery-compiler compiler-sync compiler-sandbox
 
             echo "Applying Database Migrations (using new image)..."
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml run --rm -T web python manage.py migrate --noinput
 
             echo "Updating Web and Celery Containers..."
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml up -d web celery-email celery-compiler
+            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml up -d web celery-email celery-compiler compiler-sync
 
             echo "Collecting and Syncing Static Files (from new image)..."
             sudo mkdir -p /opt/atomm_lms/staticfiles /opt/atomm_lms/staticfiles.next
@@ -59,16 +59,14 @@ jobs:
             fi
             sudo rm -rf /opt/atomm_lms/staticfiles.next
             sudo chmod -R a+rX /opt/atomm_lms/staticfiles
+            grep -Fq 'attempt < 30' /opt/atomm_lms/staticfiles/js/exam_compiler.js
+            grep -Fq 'attempt < 30' /opt/atomm_lms/staticfiles/js/company_prep_test.js
             sudo systemctl reload nginx
 
             echo "Verifying Celery Redis transport against the deployed broker..."
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python -c 'import celery, kombu, redis; from atomm_lms.celery import app; c = app.connection_for_write(); c.ensure_connection(max_retries=1); ch = c.channel(); ch.close(); c.release(); print(f"celery={celery.__version__}, kombu={kombu.__version__}, redis={redis.__version__}")'
-            echo "Verifying compiler worker can launch isolated containers..."
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T celery-compiler python manage.py shell -c 'from exam.sandbox import run_sandboxed; result = run_sandboxed({"code": "print(3)", "language": "python"}); assert result["success"] and result["details"][0]["got"].strip() == "3", result'
-            echo "Verifying compiler queue, worker execution, and result retrieval..."
-            sudo docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python -c 'from exam.compiler_tasks import execute_compiler_job; result = execute_compiler_job.apply_async(args=[{"code": "print(3)", "language": "python"}]); output = result.get(timeout=55); assert output["success"] and output["details"][0]["got"].strip() == "3", output; print("Compiler enqueue-to-result smoke test passed")'
-            echo "Verifying Java compile and execution through the compiler queue..."
-            sudo docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python -c 'import time; from exam.compiler_tasks import execute_compiler_job; code = "public class Main { public static void main(String[] args) { System.out.println(3); } }"; started = time.monotonic(); result = execute_compiler_job.apply_async(args=[{"code": code, "language": "java", "input": ""}]); output = result.get(timeout=30); elapsed = time.monotonic() - started; assert output["success"] and output["details"][0]["got"].strip() == "3", output; print(f"Java enqueue-to-result smoke test passed in {elapsed:.2f}s")'
+            echo "Verifying Java compiles synchronously through the isolated compiler service..."
+            sudo docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python manage.py shell -c 'import time; from exam.views import _run_compiler_job_in_sandbox; code = "public class Main { public static void main(String[] args) { System.out.println(3); } }"; started = time.monotonic(); output = _run_compiler_job_in_sandbox({"code": code, "language": "java", "input": ""}); elapsed = time.monotonic() - started; assert output["success"] and output["details"][0]["got"].strip() == "3", output; print(f"Synchronous Java compile-and-run passed in {elapsed:.2f}s")'
             echo "Verifying Java compile and runtime in the deployed web container..."
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web sh -ec 'command -v javac && javac -version && command -v java && java -version && d=$(mktemp -d) && printf "%s\n" "public class Main { public static void main(String[] args) { System.out.println(3); } }" > "$d/Main.java" && javac "$d/Main.java" && test "$(java -cp "$d" Main)" = 3 && rm -rf "$d"'
             echo "Verifying Java compile and runtime in the isolated compiler image..."
@@ -76,9 +74,44 @@ jobs:
             sudo docker image prune -f
 
             echo "============================================="
-            echo "2. UPDATING RUNNING AUTO-SCALING WORKERS"
+            echo "2. UPDATING AUTO-SCALING WORKERS AND LMS LOAD-BALANCER TARGETS"
             echo "============================================="
             WORKER_IPS=$(aws ec2 describe-instances --region ap-south-1 --filters "Name=tag:aws:autoscaling:groupName,Values=atom-lms-asg" "Name=instance-state-name,Values=running" --query "Reservations[*].Instances[*].PrivateIpAddress" --output text)
+            LMS_ALB_DNS="atom-lms-alb-336701813.ap-south-1.elb.amazonaws.com"
+            LMS_ALB_ARN=$(aws elbv2 describe-load-balancers --region ap-south-1 --query "LoadBalancers[?DNSName=='$LMS_ALB_DNS'].LoadBalancerArn | [0]" --output text)
+            if [ -z "$LMS_ALB_ARN" ] || [ "$LMS_ALB_ARN" = "None" ]; then
+              echo "Could not find the LMS load balancer $LMS_ALB_DNS."
+              exit 1
+            fi
+            TARGET_GROUP_ARNS=$(aws elbv2 describe-target-groups --region ap-south-1 --load-balancer-arn "$LMS_ALB_ARN" --query "TargetGroups[?TargetType=='instance' || TargetType=='ip'].TargetGroupArn" --output text)
+            if [ -z "$TARGET_GROUP_ARNS" ] || [ "$TARGET_GROUP_ARNS" = "None" ]; then
+              echo "No instance or IP target groups found for the LMS load balancer."
+              exit 1
+            fi
+            ALB_TARGET_IPS=""
+            for TARGET_GROUP_ARN in $TARGET_GROUP_ARNS; do
+              TARGET_IDS=$(aws elbv2 describe-target-health --region ap-south-1 --target-group-arn "$TARGET_GROUP_ARN" --query "TargetHealthDescriptions[?TargetHealth.State=='healthy'].Target.Id" --output text)
+              if [ -z "$TARGET_IDS" ] || [ "$TARGET_IDS" = "None" ]; then
+                continue
+              fi
+              for TARGET_ID in $TARGET_IDS; do
+                if [[ "$TARGET_ID" == i-* ]]; then
+                  TARGET_IP=$(aws ec2 describe-instances --region ap-south-1 --instance-ids "$TARGET_ID" --query "Reservations[0].Instances[0].PrivateIpAddress" --output text)
+                else
+                  TARGET_IP="$TARGET_ID"
+                fi
+                if [ -n "$TARGET_IP" ] && [ "$TARGET_IP" != "None" ]; then
+                  ALB_TARGET_IPS="$ALB_TARGET_IPS $TARGET_IP"
+                fi
+              done
+            done
+            if [ -z "$ALB_TARGET_IPS" ]; then
+              echo "No healthy LMS load-balancer targets were found."
+              exit 1
+            fi
+            LOCAL_IP=$(hostname -I | awk '{print $1}')
+            WORKER_IPS=$(printf '%s\n%s\n' "$WORKER_IPS" "$ALB_TARGET_IPS" | tr ' \t' '\n' | awk -v local_ip="$LOCAL_IP" '$0 != "" && $0 != local_ip' | sort -u)
+            echo "Discovered LMS application targets: ${WORKER_IPS:-none}"
 
             if [ -n "$WORKER_IPS" ] && [ "$WORKER_IPS" != "None" ]; then
               for IP in $WORKER_IPS; do
@@ -91,8 +124,8 @@ jobs:
             git fetch origin main
             git reset --hard origin/main
 
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --parallel 1 --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml build web celery-email celery-compiler compiler-sandbox
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml up -d web celery-email celery-compiler
+            sudo env DOCKER_GID="$DOCKER_GID" docker compose --parallel 1 --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml build web celery-email celery-compiler compiler-sync compiler-sandbox
+            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml up -d web celery-email celery-compiler compiler-sync
 
             sudo mkdir -p /opt/atomm_lms/staticfiles /opt/atomm_lms/staticfiles.next
             sudo rm -rf /opt/atomm_lms/staticfiles.next/*
@@ -111,9 +144,7 @@ jobs:
             sudo chmod -R a+rX /opt/atomm_lms/staticfiles
             sudo systemctl reload nginx
 
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T celery-compiler python manage.py shell -c 'from exam.sandbox import run_sandboxed; result = run_sandboxed({"code": "print(3)", "language": "python"}); assert result["success"] and result["details"][0]["got"].strip() == "3", result'
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python -c 'from exam.compiler_tasks import execute_compiler_job; result = execute_compiler_job.apply_async(args=[{"code": "print(3)", "language": "python"}]); output = result.get(timeout=55); assert output["success"] and output["details"][0]["got"].strip() == "3", output; print("Compiler enqueue-to-result smoke test passed")'
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python -c 'import time; from exam.compiler_tasks import execute_compiler_job; code = "public class Main { public static void main(String[] args) { System.out.println(3); } }"; started = time.monotonic(); result = execute_compiler_job.apply_async(args=[{"code": code, "language": "java", "input": ""}]); output = result.get(timeout=30); elapsed = time.monotonic() - started; assert output["success"] and output["details"][0]["got"].strip() == "3", output; print(f"Java enqueue-to-result smoke test passed in {elapsed:.2f}s")'
+            sudo docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python manage.py shell -c 'import time; from exam.views import _run_compiler_job_in_sandbox; code = "public class Main { public static void main(String[] args) { System.out.println(3); } }"; started = time.monotonic(); output = _run_compiler_job_in_sandbox({"code": code, "language": "java", "input": ""}); elapsed = time.monotonic() - started; assert output["success"] and output["details"][0]["got"].strip() == "3", output; print(f"Synchronous Java compile-and-run passed in {elapsed:.2f}s")'
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python -c 'import celery, kombu, redis; from atomm_lms.celery import app; c = app.connection_for_write(); c.ensure_connection(max_retries=1); ch = c.channel(); ch.close(); c.release(); print(f"celery={celery.__version__}, kombu={kombu.__version__}, redis={redis.__version__}")'
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web sh -ec 'command -v javac && javac -version && command -v java && java -version && d=$(mktemp -d) && printf "%s\n" "public class Main { public static void main(String[] args) { System.out.println(3); } }" > "$d/Main.java" && javac "$d/Main.java" && test "$(java -cp "$d" Main)" = 3 && rm -rf "$d"'
             sudo docker run --rm --network none --read-only --user 1000:1000 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit 64 --memory 256m --memory-swap 256m --cpus 0.5 --tmpfs /tmp:rw,noexec,nosuid,size=64m --tmpfs /workspace:rw,nosuid,size=64m,uid=1000,gid=1000,mode=700 --entrypoint sh atomm-lms-compiler-sandbox:latest -ec 'command -v javac && javac -version && command -v java && java -version && d=$(mktemp -d /workspace/java-smoke.XXXXXX) && printf "%s\n" "public class Main { public static void main(String[] args) { System.out.println(3); } }" > "$d/Main.java" && javac "$d/Main.java" && test "$(java -cp "$d" Main)" = 3 && rm -rf "$d"'
@@ -128,7 +159,11 @@ jobs:
             echo "============================================="
             echo "3. INVALIDATING CLOUDFRONT CACHE"
             echo "============================================="
-            aws cloudfront create-invalidation --distribution-id E1AYTT6AU835YB --paths '/*'
+            INVALIDATION_ID=$(aws cloudfront create-invalidation --distribution-id E1AYTT6AU835YB --paths '/*' --query 'Invalidation.Id' --output text)
+            aws cloudfront wait invalidation-completed --distribution-id E1AYTT6AU835YB --id "$INVALIDATION_ID"
+            curl -fsS 'https://lms.atomshaale.com/static/js/exam_compiler.js?v=2.14' | grep -Fq 'attempt < 30'
+            curl -fsS 'https://lms.atomshaale.com/static/js/company_prep_test.js?v=1.3' | grep -Fq 'attempt < 30'
+            echo "Public compiler assets verified after CloudFront invalidation."
 
             echo "============================================="
             echo "SUCCESS: ALL SERVERS DEPLOYED AUTOMATICALLY!"

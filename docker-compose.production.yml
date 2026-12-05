@@ -9,6 +9,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      COMPILER_SYNC_URL: http://compiler-sync:8081/execute
       FILE_UPLOAD_TEMP_DIR: /var/tmp/lms_uploads
       COMPILER_USE_SANDBOX: "true"
     volumes:
@@ -20,6 +21,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      compiler-sync:
         condition: service_healthy
     restart: unless-stopped
     read_only: true
@@ -68,6 +71,38 @@ services:
       - "${DOCKER_GID:-999}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+  compiler-sync:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file: ${PRODUCTION_ENV_FILE:-.env.production}
+    environment:
+      DB_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      COMPILER_SYNC_PORT: "8081"
+    command: python -m exam.compiler_sync_server
+    depends_on:
+      compiler-sandbox:
+        condition: service_started
+    expose:
+      - "8081"
+    group_add:
+      - "${DOCKER_GID:-999}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen; urlopen('http://127.0.0.1:8081/health', timeout=2).read()"
+      interval: 5s
+      timeout: 3s
+      retries: 12
     restart: unless-stopped
 
   compiler-sandbox:

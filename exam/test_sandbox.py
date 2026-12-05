@@ -1,6 +1,10 @@
 import json
 import os
 import tempfile
+from http.server import ThreadingHTTPServer
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 from django.conf import settings
@@ -109,9 +113,9 @@ class ProductionJavaJudgeTests(SimpleTestCase):
             settings.CELERY_RESULT_BACKEND,
         )
 
-    @patch('exam.compiler_tasks.execute_compiler_job.apply_async')
-    def test_java_judge_uses_compiler_worker_in_production(self, apply_async):
-        apply_async.return_value.get.return_value = {
+    @patch('exam.views._run_compiler_job_in_sandbox')
+    def test_java_judge_runs_synchronously_in_production(self, run_sandboxed):
+        run_sandboxed.return_value = {
             'verdict': 'Accepted',
             'passed': 1,
             'total': 1,
@@ -127,13 +131,22 @@ class ProductionJavaJudgeTests(SimpleTestCase):
 
         self.assertEqual(result['verdict'], 'Accepted')
         self.assertEqual(result['passed'], 1)
-        payload = apply_async.call_args.kwargs['args'][0]
-        self.assertEqual(payload['language'], 'java')
-        self.assertEqual(payload['test_cases']['sample_test_cases'][0]['output'], '3')
+        run_sandboxed.assert_called_once_with({
+            'code': 'public class Main { public static void main(String[] args) { System.out.println(3); } }',
+            'language': 'java',
+            'test_cases': {
+                'sample_test_cases': [{'input': '', 'output': '3'}],
+                'hidden_test_cases': [],
+            },
+        })
 
-    @patch('exam.compiler_tasks.execute_compiler_job.apply_async')
-    def test_java_run_code_queues_worker_job_without_waiting(self, apply_async):
-        apply_async.return_value.id = 'job-123'
+    @patch('exam.views._run_compiler_job_in_sandbox')
+    def test_java_run_code_returns_synchronous_compiler_result(self, run_sandboxed):
+        run_sandboxed.return_value = {
+            'success': True,
+            'output': '3\n',
+            'language': 'java',
+        }
         request = RequestFactory().post(
             '/exam/api/compile-code/',
             data=json.dumps({
@@ -148,27 +161,29 @@ class ProductionJavaJudgeTests(SimpleTestCase):
         with self.settings(COMPILER_USE_SANDBOX=True):
             response = compile_code_exam(request)
 
-        self.assertEqual(response.status_code, 202)
-        self.assertEqual(response['Location'], 'http://testserver/exam/api/compile-code/job-123/')
-        self.assertEqual(json.loads(response.content)['status'], 'queued')
-        self.assertEqual(
-            apply_async.call_args.kwargs['args'][0],
-            {
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['output'], '3\n')
+        run_sandboxed.assert_called_once_with({
                 'code': 'public class Main { public static void main(String[] args) {} }',
                 'language': 'java',
                 'input': '',
-            },
-        )
+        })
 
-    @patch('exam.compiler_tasks.execute_compiler_job.apply_async')
+    @patch('exam.views._run_compiler_job_in_sandbox')
     @patch('exam.views.ExamQuestion.objects.filter')
-    def test_java_judge_queues_test_cases_without_waiting(self, filter_questions, apply_async):
+    def test_java_judge_returns_synchronous_result(self, filter_questions, run_sandboxed):
         filter_questions.return_value.first.return_value = type('Question', (), {
             'test_cases': [{'input': '', 'output': 'Hello'}],
             'expected_output': None,
             'input_example': '',
         })()
-        apply_async.return_value.id = 'judge-job'
+        run_sandboxed.return_value = {
+            'success': True,
+            'verdict': 'Accepted',
+            'passed': 1,
+            'total': 1,
+            'details': [{'test_case': 1, 'status': 'Pass', 'got': 'Hello'}],
+        }
         request = RequestFactory().post(
             '/exam/api/compile-code/',
             data=json.dumps({
@@ -184,11 +199,76 @@ class ProductionJavaJudgeTests(SimpleTestCase):
         with self.settings(COMPILER_USE_SANDBOX=True):
             response = compile_code_exam(request)
 
-        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['verdict'], 'Accepted')
         self.assertEqual(
-            apply_async.call_args.kwargs['args'][0]['test_cases'],
+            run_sandboxed.call_args.args[0]['test_cases'],
             [{'input': '', 'output': 'Hello'}],
         )
+
+
+class SynchronousCompilerServiceTests(SimpleTestCase):
+    @patch('exam.compiler_sync_server.run_sandboxed')
+    def test_java_request_runs_in_isolated_service_without_celery(self, run_sandboxed):
+        run_sandboxed.return_value = {
+            'success': True,
+            'output': '3\n',
+            'language': 'java',
+        }
+        from .compiler_sync_server import CompilerSyncHandler
+        from .compiler_sync_client import execute_java_synchronously
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), CompilerSyncHandler)
+        server_thread = Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            with self.settings(
+                COMPILER_SYNC_URL=f'http://127.0.0.1:{server.server_port}/execute',
+                COMPILER_SANDBOX_WALL_TIMEOUT=5,
+            ):
+                result = execute_java_synchronously({
+                    'code': 'public class Main {}',
+                    'language': 'java',
+                    'input': '',
+                })
+        finally:
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=2)
+
+        self.assertEqual(result['output'], '3\n')
+        run_sandboxed.assert_called_once_with({
+            'code': 'public class Main {}',
+            'language': 'java',
+            'input': '',
+        })
+
+    @patch('exam.compiler_sync_server.run_sandboxed')
+    def test_compiler_service_rejects_unauthenticated_requests(self, run_sandboxed):
+        from .compiler_sync_server import CompilerSyncHandler
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), CompilerSyncHandler)
+        server_thread = Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            request = Request(
+                f'http://127.0.0.1:{server.server_port}/execute',
+                data=json.dumps({
+                    'code': 'public class Main {}',
+                    'language': 'java',
+                }).encode('utf-8'),
+                headers={'Content-Type': 'application/json'},
+                method='POST',
+            )
+            with self.assertRaises(HTTPError) as error:
+                urlopen(request, timeout=2)
+        finally:
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=2)
+
+        self.assertEqual(error.exception.code, 403)
+        run_sandboxed.assert_not_called()
 
     @patch('atomm_lms.celery.app.AsyncResult')
     def test_failed_compiler_job_does_not_expose_internal_error(self, async_result):

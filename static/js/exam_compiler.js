@@ -373,7 +373,11 @@ echo "Hello, World!\\n";
                     throw new Error('The compiler service is temporarily unavailable. Please try again shortly.');
                 }
                 try {
-                    return await response.json();
+                    const data = await response.json();
+                    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                        throw new Error('Invalid compiler response shape');
+                    }
+                    return data;
                 } catch {
                     throw new Error('The compiler service returned an invalid response. Please try again shortly.');
                 }
@@ -433,8 +437,11 @@ echo "Hello, World!\\n";
                 }
             } else {
                 data = await readCompilerResponse(response);
-                if (!response.ok && !data.error) {
-                    data.error = 'The compiler service is temporarily unavailable. Please try again shortly.';
+                if (!response.ok) {
+                    const errorMessage = data && typeof data.error === 'string'
+                        ? data.error
+                        : 'The compiler service is temporarily unavailable. Please try again shortly.';
+                    throw new Error(errorMessage);
                 }
             }
 

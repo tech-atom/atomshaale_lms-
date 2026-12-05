@@ -183,7 +183,15 @@ async function runCompiler(qId, expectedAnswer) {
             if (!contentType.toLowerCase().includes('application/json')) {
                 throw new Error('The compiler service is temporarily unavailable. Please try again shortly.');
             }
-            return result.json();
+            try {
+                const data = await result.json();
+                if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                    throw new Error('Invalid compiler response shape');
+                }
+                return data;
+            } catch {
+                throw new Error('The compiler service returned an invalid response. Please try again shortly.');
+            }
         };
         let resData;
         if (response.status === 202) {

@@ -2,7 +2,6 @@ from django.conf import settings
 from django.shortcuts import render, get_object_or_404
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.http import JsonResponse, HttpResponse
-from django.urls import reverse
 from django.views.decorators.http import require_POST, require_http_methods, require_GET
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.cache import never_cache
@@ -166,32 +165,25 @@ def find_compiler(compiler_name):
 
 
 def _run_compiler_job_in_sandbox(payload):
-    from .compiler_tasks import execute_compiler_job
+    from .compiler_sync_client import execute_java_synchronously
 
-    return execute_compiler_job.apply_async(args=[payload]).get(
-        timeout=settings.COMPILER_SANDBOX_WALL_TIMEOUT + 5
-    )
+    return execute_java_synchronously(payload)
 
 
-def _queue_compiler_job(request, payload, language):
-    from .compiler_tasks import execute_compiler_job
+def _synchronous_compiler_response(payload, language):
+    from .compiler_sync_client import CompilerSyncError
 
     try:
-        result = execute_compiler_job.apply_async(args=[payload])
-    except Exception:
-        logger.exception("Could not queue %s compiler job", language)
+        result = _run_compiler_job_in_sandbox(payload)
+    except CompilerSyncError as exc:
+        logger.warning("Synchronous %s compiler request failed: %s", language, exc)
         return JsonResponse({
             'success': False,
-            'error': 'The compiler is temporarily unavailable. Please try again shortly.',
+            'error': str(exc),
             'language': language,
-        }, status=503)
+        }, status=exc.status_code)
 
-    status_url = reverse('compiler_job_status', kwargs={'job_id': result.id})
-    return JsonResponse({
-        'job_id': result.id,
-        'status': 'queued',
-        'language': language,
-    }, status=202, headers={'Location': request.build_absolute_uri(status_url)})
+    return JsonResponse(result)
 
 
 def run_code_with_input(code, language, input_data, timeout_seconds=3):
@@ -3434,7 +3426,7 @@ def compile_code_exam(request):
                         }
 
                     if language == 'java' and settings.COMPILER_USE_SANDBOX:
-                        return _queue_compiler_job(request, {
+                        return _synchronous_compiler_response({
                             'code': code,
                             'language': 'java',
                             'test_cases': judge_payload,
@@ -3494,7 +3486,7 @@ def compile_code_exam(request):
         # Java Execution
         elif language == 'java':
             if settings.COMPILER_USE_SANDBOX:
-                return _queue_compiler_job(request, {
+                return _synchronous_compiler_response({
                     'code': code,
                     'language': 'java',
                     'input': user_input,
