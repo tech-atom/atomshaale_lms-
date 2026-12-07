@@ -26,6 +26,15 @@ RUN pip install --no-cache-dir -r requirements.txt
 RUN python -c "from packaging.version import Version; import redis; assert Version(redis.__version__) >= Version('6.4.0'), f'Redis-py {redis.__version__} is too old for the configured Kombu transport'"
 COPY . .
 
+RUN SECRET_KEY=static-collection-build-only \
+    DB_NAME=static-collection-build-only \
+    DB_USER=static-collection-build-only \
+    DB_PASSWORD=static-collection-build-only \
+    DB_HOST=127.0.0.1 \
+    DB_PORT=5432 \
+    EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend \
+    python manage.py collectstatic --noinput
+
 RUN useradd --create-home --uid 10001 appuser \
     && mkdir -p /var/tmp/lms_uploads \
     && chown -R appuser:appuser /app /var/tmp/lms_uploads \
