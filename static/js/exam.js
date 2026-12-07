@@ -281,10 +281,22 @@
 
         const questionId = block.dataset.questionId;
         const compilerContainer = document.getElementById(`compiler-container-${questionId}`);
+        const codingLayout = document.getElementById(`coding-question-layout-${questionId}`);
+        if (codingLayout) {
+          codingLayout.style.display = isActive ? "grid" : "none";
+        }
         if (compilerContainer) {
           compilerContainer.style.display = isActive ? "block" : "none";
         }
       });
+      const activeBlock = questionBlocks[currentIndex];
+      const activeCodingLayout = activeBlock
+        ? document.getElementById(`coding-question-layout-${activeBlock.dataset.questionId}`)
+        : null;
+      document.body.classList.toggle(
+        "code-question-active",
+        Boolean(activeCodingLayout && matchesFilter(activeBlock, currentIndex))
+      );
 
       prevBtn.disabled = !hasPrevVisible();
       nextBtn.hidden = !hasNextVisible();
@@ -1220,22 +1232,18 @@
         }
 
         if (q.type === "Code") {
-          // For code questions, just add a note in the question block
-          const codeNote = document.createElement("p");
-          codeNote.textContent = "Write your code below:";
-          codeNote.style.marginTop = "10px";
-          codeNote.style.fontWeight = "500";
-          qDiv.appendChild(codeNote);
-        }
+          const codingLayout = document.createElement("div");
+          codingLayout.id = `coding-question-layout-${q.id}`;
+          codingLayout.className = "coding-question-layout";
 
-        form.appendChild(qDiv);
+          const promptPane = document.createElement("aside");
+          promptPane.className = "coding-question-prompt";
+          promptPane.appendChild(qDiv);
 
-        // Initialize compiler AFTER adding question to DOM - render it OUTSIDE the question block
-        if (q.type === "Code") {
           const compilerWrapper = document.createElement("div");
           compilerWrapper.id = `compiler-container-${q.id}`;
-          compilerWrapper.style.marginBottom = "30px";
-          form.appendChild(compilerWrapper);
+          codingLayout.append(promptPane, compilerWrapper);
+          form.appendChild(codingLayout);
 
           examCompilers[q.id] = new ExamCompiler(`compiler-container-${q.id}`, q.id);
 
@@ -1257,6 +1265,8 @@
               localStorage.setItem(storageKey, savedAnswers[q.id]);
             }
           }
+        } else {
+          form.appendChild(qDiv);
         }
       });
 

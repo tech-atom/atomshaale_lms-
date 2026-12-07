@@ -7,19 +7,26 @@ class ExamCompiler {
         this.questionId = questionId;
         this.apiEndpoint = apiEndpoint; // Allow custom API endpoint
         this.registryName = registryName; // Registry name for method calls
+        this.codeMirror = null;
+        this.judgeDetails = [];
+        this.hasJudgeResult = false;
+        this.selectedTestCaseIndex = 0;
+        this.pendingTemplate = null;
         this.init();
     }
 
     init() {
-        // Create comprehensive compiler UI
         const compilerHTML = `
             <div class="exam-compiler compact" id="compiler-${this.questionId}">
                 <div class="compiler-header">
                     <div class="compiler-controls">
-                        <label style="color: white; margin-right: 8px; font-weight: 600;">
-                            <i class="fas fa-code"></i> Language:
-                        </label>
-                        <select class="language-select" id="lang-${this.questionId}">
+                        <div class="compiler-brand">
+                            <span class="compiler-brand-icon"><i class="fas fa-code"></i></span>
+                            <span class="compiler-brand-copy"><strong>Code</strong></span>
+                        </div>
+                        <label class="language-control" for="lang-${this.questionId}">
+                            <span>Language</span>
+                            <select class="language-select" id="lang-${this.questionId}">
                             <option value="python">Python</option>
                             <option value="java">Java</option>
                             <option value="c">C</option>
@@ -27,68 +34,162 @@ class ExamCompiler {
                             <option value="csharp">C#</option>
                             <option value="javascript">JavaScript</option>
                             <option value="php">PHP</option>
-                        </select>
-                        <button type="button" class="btn-run" data-action="run-code">
-                            <i class="fas fa-play"></i> Run Code
-                        </button>
-                        <button type="button" class="btn-template" data-action="load-template">
+                            </select>
+                        </label>
+                        <button type="button" class="btn-template" data-action="load-template" title="Load a starter template">
                             <i class="fas fa-file-code"></i> Template
                         </button>
                     </div>
                     <div class="compiler-info">
-                        <span id="status-${this.questionId}" class="status-indicator">Ready</span>
+                        <span id="status-${this.questionId}" class="status-indicator" role="status" aria-live="polite">Ready</span>
                     </div>
                 </div>
                 <div class="compiler-body">
                     <div class="code-section">
                         <div class="section-header">
-                            <label><i class="fas fa-edit"></i> Code Editor</label>
-                            <div class="editor-tools">
-                                <button type="button" class="btn-tool" data-action="format-code" title="Format Code">
-                                    <i class="fas fa-align-left"></i>
-                                </button>
-                                <button type="button" class="btn-tool" data-action="download-code" title="Download Code">
-                                    <i class="fas fa-download"></i>
-                                </button>
+                            <div>
+                                <label for="code-${this.questionId}"><i class="fas fa-pen-to-square"></i> Editor</label>
                             </div>
                         </div>
                         <textarea 
                             class="code-editor" 
                             id="code-${this.questionId}" 
-                            rows="18" 
-                            placeholder="Write your code here... Auto-save enabled!"
+                            rows="18"
+                            aria-label="Code editor"
+                            placeholder="Start writing your solution here..."
                             spellcheck="false"></textarea>
-                        <div class="input-section">
-                            <label><i class="fas fa-keyboard"></i> Test Input (optional):</label>
-                            <textarea 
-                                class="input-editor" 
-                                id="input-${this.questionId}" 
-                                rows="3" 
-                                placeholder="Enter test input (one value per line)&#10;Example:&#10;5&#10;Hello World"
-                                spellcheck="false"></textarea>
+                        <div class="editor-footer">
+                            <span><i class="fas fa-cloud-arrow-up"></i> Saved automatically</span>
                         </div>
                     </div>
                     <div class="output-section">
-                        <label><i class="fas fa-terminal"></i> Program Output</label>
-                        <div class="output-display" id="output-${this.questionId}">
-                            <div class="output-placeholder">
-                                <i class="fas fa-rocket"></i> Ready to run your code!
-                                <br><small>Write code in the editor and click "Run Code"</small>
+                        <div class="test-results-toolbar">
+                            <div>
+                                <div class="output-title"><i class="fas fa-vial"></i> Test Results</div>
+                            </div>
+                            <div class="test-results-actions">
+                                <div class="result-tabs" role="tablist" aria-label="Test result views">
+                                    <button type="button" class="result-tab is-active" role="tab" aria-selected="true" aria-controls="cases-panel-${this.questionId}" data-results-view="cases">All Cases</button>
+                                    <button type="button" class="result-tab" role="tab" aria-selected="false" aria-controls="custom-panel-${this.questionId}" data-results-view="custom">Custom</button>
+                                </div>
+                                <button type="button" class="btn-run" data-action="run-code" title="Run code (Ctrl+Enter)">
+                                    <i class="fas fa-play"></i> Run Code
+                                </button>
+                            </div>
+                        </div>
+                        <div class="test-results-summary" id="results-summary-${this.questionId}" hidden></div>
+                        <div class="results-view case-results-view" id="cases-panel-${this.questionId}" data-results-panel="cases" role="tabpanel">
+                            <div class="test-case-list" id="case-list-${this.questionId}" aria-label="Sample test cases">
+                                <div class="results-empty">Run your code to see test cases.</div>
+                            </div>
+                            <div class="test-case-detail" id="case-detail-${this.questionId}" aria-live="polite">
+                                <div class="results-empty detail-empty">
+                                    <i class="fas fa-list-check"></i>
+                                    <strong>Select a test case</strong>
+                                    <small>Run your solution to review its input and output.</small>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="results-view custom-results-view" id="custom-panel-${this.questionId}" data-results-panel="custom" role="tabpanel" hidden>
+                            <div class="input-section">
+                                <div class="section-header">
+                                    <div>
+                                        <label for="input-${this.questionId}"><i class="fas fa-keyboard"></i> Custom input</label>
+                                        <small class="section-hint">Enter the stdin values your program expects.</small>
+                                    </div>
+                                </div>
+                                <textarea
+                                    class="input-editor"
+                                    id="input-${this.questionId}"
+                                    rows="5"
+                                    aria-label="Custom program input"
+                                    aria-describedby="input-hint-${this.questionId}"
+                                    placeholder="Enter custom input..."
+                                    spellcheck="false"></textarea>
+                                <small class="custom-input-hint" id="input-hint-${this.questionId}">Each line is sent to your program as standard input.</small>
+                            </div>
+                            <div class="custom-output-section">
+                                <div class="custom-output-heading">
+                                    <div class="output-title"><i class="fas fa-terminal"></i> Custom Run</div>
+                                    <span class="output-live-label"><span></span> Console</span>
+                                </div>
+                                <div class="output-display" id="output-${this.questionId}" aria-live="polite">
+                                    <div class="output-placeholder">
+                                        <i class="fas fa-terminal"></i>
+                                        <strong>Ready when you are</strong>
+                                        <small>Run your code to see custom output here.</small>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                         <div class="compiler-stats" id="stats-${this.questionId}" style="display:none;">
-                            <small class="text-muted">
+                            <small>
                                 <i class="fas fa-clock"></i> Execution time: <span class="exec-time">--</span>ms
                             </small>
                         </div>
                     </div>
                 </div>
+                <dialog class="template-confirm-dialog" aria-labelledby="template-confirm-title-${this.questionId}">
+                    <div class="template-confirm-content">
+                        <h3 id="template-confirm-title-${this.questionId}">Replace your code?</h3>
+                        <p>Loading this starter template will replace the code currently in the editor.</p>
+                        <div class="template-confirm-actions">
+                            <button type="button" class="template-dialog-button template-dialog-cancel">Keep my code</button>
+                            <button type="button" class="template-dialog-confirm">Replace code</button>
+                        </div>
+                    </div>
+                </dialog>
             </div>
         `;
 
         this.container.innerHTML = compilerHTML;
+        this.initializeCodeEditor();
         this.attachEventListeners();
         this.loadSavedCode(); // Auto-load saved code
+    }
+
+    initializeCodeEditor() {
+        const textarea = document.getElementById(`code-${this.questionId}`);
+        if (!window.CodeMirror) return;
+
+        this.codeMirror = window.CodeMirror.fromTextArea(textarea, {
+            mode: this.getEditorMode(),
+            theme: 'default',
+            lineNumbers: true,
+            styleActiveLine: true,
+            matchBrackets: true,
+            indentUnit: 4,
+            tabSize: 4,
+            indentWithTabs: false,
+            lineWrapping: false,
+            viewportMargin: 20,
+            extraKeys: {
+                'Ctrl-Enter': () => this.runCode(),
+                'Cmd-Enter': () => this.runCode()
+            }
+        });
+        this.visibilityObserver = new MutationObserver(() => {
+            if (this.container.getClientRects().length) {
+                this.codeMirror.refresh();
+            }
+        });
+        this.visibilityObserver.observe(this.container, {
+            attributes: true,
+            attributeFilter: ['style', 'class']
+        });
+    }
+
+    getEditorMode() {
+        const language = document.getElementById(`lang-${this.questionId}`).value;
+        return {
+            python: 'python',
+            java: 'text/x-java',
+            c: 'text/x-csrc',
+            cpp: 'text/x-c++src',
+            csharp: 'text/x-csharp',
+            javascript: 'javascript',
+            php: 'application/x-httpd-php'
+        }[language] || 'text/plain';
     }
 
     attachEventListeners() {
@@ -96,54 +197,90 @@ class ExamCompiler {
         const codeEditor = document.getElementById(`code-${this.questionId}`);
         const runBtn = this.container.querySelector('[data-action="run-code"]');
         const templateBtn = this.container.querySelector('[data-action="load-template"]');
-        const formatBtn = this.container.querySelector('[data-action="format-code"]');
-        const downloadBtn = this.container.querySelector('[data-action="download-code"]');
+        const resultsToolbar = this.container.querySelector('.test-results-actions');
+        const caseList = this.container.querySelector('.test-case-list');
+        const templateDialog = this.container.querySelector('.template-confirm-dialog');
 
         langSelect.addEventListener('change', () => this.onLanguageChange());
         if (runBtn) runBtn.addEventListener('click', () => this.runCode());
         if (templateBtn) templateBtn.addEventListener('click', () => this.loadTemplate());
-        if (formatBtn) formatBtn.addEventListener('click', () => this.formatCode());
-        if (downloadBtn) downloadBtn.addEventListener('click', () => this.downloadCode());
+        if (templateDialog) {
+            templateDialog.querySelector('.template-dialog-cancel').addEventListener('click', () => {
+                this.pendingTemplate = null;
+                templateDialog.close();
+            });
+            templateDialog.querySelector('.template-dialog-confirm').addEventListener('click', () => {
+                const template = this.pendingTemplate;
+                this.pendingTemplate = null;
+                templateDialog.close();
+                if (template !== null) this.applyTemplate(template);
+            });
+            templateDialog.addEventListener('close', () => {
+                this.pendingTemplate = null;
+            });
+        }
+        if (resultsToolbar) {
+            resultsToolbar.addEventListener('click', (event) => {
+                const tab = event.target.closest('[data-results-view]');
+                if (tab) this.setResultsView(tab.dataset.resultsView);
+            });
+        }
+        if (caseList) {
+            caseList.addEventListener('click', (event) => {
+                const caseButton = event.target.closest('[data-case-index]');
+                if (caseButton) {
+                    this.renderCaseDetails(Number(caseButton.dataset.caseIndex));
+                }
+            });
+        }
 
-        // Auto-save code as user types
-        codeEditor.addEventListener('input', () => {
+        const saveCode = () => {
             this.saveCode();
-        });
+        };
+        if (this.codeMirror) {
+            this.codeMirror.on('change', saveCode);
+        } else {
+            codeEditor.addEventListener('input', saveCode);
+        }
 
-        // Tab key support in textarea
-        codeEditor.addEventListener('keydown', (e) => {
-            if (e.key === 'Tab') {
-                e.preventDefault();
-                const start = codeEditor.selectionStart;
-                const end = codeEditor.selectionEnd;
-                codeEditor.value = codeEditor.value.substring(0, start) + '    ' + codeEditor.value.substring(end);
-                codeEditor.selectionStart = codeEditor.selectionEnd = start + 4;
-            }
-        });
+        if (!this.codeMirror) {
+            codeEditor.addEventListener('keydown', (e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    this.runCode();
+                    return;
+                }
+                if (e.key === 'Tab') {
+                    e.preventDefault();
+                    const start = codeEditor.selectionStart;
+                    const end = codeEditor.selectionEnd;
+                    codeEditor.value = codeEditor.value.substring(0, start) + '    ' + codeEditor.value.substring(end);
+                    codeEditor.selectionStart = codeEditor.selectionEnd = start + 4;
+                }
+            });
+        }
     }
 
     onLanguageChange() {
         const lang = document.getElementById(`lang-${this.questionId}`).value;
-        const codeEditor = document.getElementById(`code-${this.questionId}`);
-        const statusSpan = document.getElementById(`status-${this.questionId}`);
+        if (this.codeMirror) {
+            this.codeMirror.setOption('mode', this.getEditorMode());
+        }
         const outputDiv = document.getElementById(`output-${this.questionId}`);
 
-        statusSpan.textContent = `${lang.toUpperCase()} selected`;
-        statusSpan.style.color = '#ffc107';
+        this.setStatus(`${lang.toUpperCase()} selected`, 'warning');
 
         if (outputDiv) {
-            outputDiv.innerHTML = '<div class="output-info"><i class="fas fa-terminal"></i> Output will appear here...</div>';
+            this.showOutputPlaceholder(outputDiv);
         }
 
         setTimeout(() => {
-            statusSpan.textContent = 'Ready';
-            statusSpan.style.color = '#28a745';
+            this.setStatus('Ready');
         }, 1500);
     }
 
     loadTemplate() {
         const lang = document.getElementById(`lang-${this.questionId}`).value;
-        const codeEditor = document.getElementById(`code-${this.questionId}`);
 
         const templates = {
             python: `# Python Template
@@ -199,57 +336,25 @@ echo "Hello, World!\\n";
 ?>`
         };
 
-        if (codeEditor.value.trim() === '' || confirm('Replace current code with template?')) {
-            codeEditor.value = templates[lang] || '';
-            this.saveCode();
-            const outputDiv = document.getElementById(`output-${this.questionId}`);
-            if (outputDiv) {
-                outputDiv.innerHTML = '<div class="output-info"><i class="fas fa-terminal"></i> Output will appear here...</div>';
-            }
+        const template = templates[lang] || '';
+        if (this.getCode().trim() !== '') {
+            this.pendingTemplate = template;
+            this.container.querySelector('.template-confirm-dialog').showModal();
+            return;
         }
+
+        this.applyTemplate(template);
     }
 
-    formatCode() {
-        // Basic code formatting
-        const codeEditor = document.getElementById(`code-${this.questionId}`);
-        let code = codeEditor.value;
-
-        // Remove multiple blank lines
-        code = code.replace(/\n{3,}/g, '\n\n');
-
-        codeEditor.value = code;
+    applyTemplate(template) {
+        this.setCode(template);
         this.saveCode();
-
-        this.showNotification('Code formatted!', 'success');
-    }
-
-    downloadCode() {
-        const lang = document.getElementById(`lang-${this.questionId}`).value;
-        const code = document.getElementById(`code-${this.questionId}`).value;
-
-        const extensions = {
-            python: 'py',
-            java: 'java',
-            c: 'c',
-            cpp: 'cpp',
-            csharp: 'cs',
-            javascript: 'js',
-            php: 'php'
-        };
-
-        const blob = new Blob([code], { type: 'text/plain' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `code_${this.questionId}.${extensions[lang] || 'txt'}`;
-        a.click();
-        URL.revokeObjectURL(url);
-
-        this.showNotification('Code downloaded!', 'success');
+        const outputDiv = document.getElementById(`output-${this.questionId}`);
+        if (outputDiv) this.showOutputPlaceholder(outputDiv);
     }
 
     saveCode() {
-        const code = document.getElementById(`code-${this.questionId}`).value;
+        const code = this.getCode();
         localStorage.setItem(this.getStorageKey(), code);
         return code; // Return the code for form submission
     }
@@ -257,7 +362,7 @@ echo "Hello, World!\\n";
     loadSavedCode() {
         const savedCode = localStorage.getItem(this.getStorageKey());
         if (savedCode) {
-            document.getElementById(`code-${this.questionId}`).value = savedCode;
+            this.setCode(savedCode);
         }
     }
 
@@ -286,59 +391,152 @@ echo "Hello, World!\\n";
     }
 
     showNotification(message, type = 'info') {
-        const statusSpan = document.getElementById(`status-${this.questionId}`);
-        const colors = {
-            success: '#28a745',
-            error: '#dc3545',
-            info: '#17a2b8'
-        };
-
-        statusSpan.textContent = message;
-        statusSpan.style.color = colors[type] || colors.info;
+        this.setStatus(message, type);
 
         setTimeout(() => {
-            statusSpan.textContent = 'Ready';
-            statusSpan.style.color = '#28a745';
+            this.setStatus('Ready');
         }, 2000);
     }
 
-    renderJudgeResult(outputDiv, judgeData) {
+    setStatus(message, state = 'ready') {
+        const statusSpan = document.getElementById(`status-${this.questionId}`);
+        statusSpan.textContent = message;
+        statusSpan.dataset.state = state;
+    }
+
+    showOutputPlaceholder(outputDiv) {
+        outputDiv.innerHTML = `<div class="output-placeholder">
+            <i class="fas fa-terminal"></i>
+            <strong>Ready when you are</strong>
+            <small>Run your code to see output here.</small>
+        </div>`;
+    }
+
+    setResultsView(view) {
+        const selectedView = view === 'custom' ? 'custom' : 'cases';
+        this.container.querySelectorAll('[data-results-view]').forEach((tab) => {
+            const isActive = tab.dataset.resultsView === selectedView;
+            tab.classList.toggle('is-active', isActive);
+            tab.setAttribute('aria-selected', String(isActive));
+        });
+        this.container.querySelectorAll('[data-results-panel]').forEach((panel) => {
+            panel.hidden = panel.dataset.resultsPanel !== selectedView;
+        });
+        const runButton = this.container.querySelector('.test-results-actions .btn-run');
+        if (runButton && !runButton.disabled) {
+            runButton.innerHTML = selectedView === 'custom'
+                ? '<i class="fas fa-play"></i> Run Custom'
+                : '<i class="fas fa-play"></i> Run Code';
+        }
+        const summary = this.container.querySelector('.test-results-summary');
+        if (summary && selectedView === 'custom') {
+            summary.hidden = true;
+        } else if (summary && this.hasJudgeResult) {
+            summary.hidden = false;
+        }
+    }
+
+    renderCaseDetails(index) {
+        const detail = this.judgeDetails[index];
+        const detailPanel = document.getElementById(`case-detail-${this.questionId}`);
+        const caseList = document.getElementById(`case-list-${this.questionId}`);
+        if (!detail || !detailPanel || !caseList) return;
+
+        this.selectedTestCaseIndex = index;
+        caseList.querySelectorAll('[data-case-index]').forEach((button) => {
+            const isSelected = Number(button.dataset.caseIndex) === index;
+            button.classList.toggle('is-selected', isSelected);
+            button.setAttribute('aria-pressed', String(isSelected));
+        });
+
+        const status = String(detail.status || 'Unknown');
+        const isExecutionError = ['Compilation Error', 'Runtime Error', 'Time Limit Exceeded', 'Error'].includes(status);
+        const message = isExecutionError ? status : 'Success';
+        const input = detail.input ? String(detail.input) : '(no input)';
+        const output = detail.got ? String(detail.got) : '(no output)';
+        const expected = detail.expected === undefined ? null : String(detail.expected || '(no output)');
+
+        detailPanel.innerHTML = `
+            <section class="result-detail-card">
+                <h4>Compiler Message</h4>
+                <p class="compiler-message ${isExecutionError ? 'is-error' : 'is-success'}">${this.escapeHtml(message)}</p>
+            </section>
+            <section class="result-detail-card">
+                <h4>Input (stdin)</h4>
+                <pre>${this.escapeHtml(input)}</pre>
+            </section>
+            <section class="result-detail-card">
+                <h4>Output (stdout)</h4>
+                <pre>${this.escapeHtml(output)}</pre>
+            </section>
+            ${expected === null ? '' : `<section class="result-detail-card expected-output"><h4>Expected Output</h4><pre>${this.escapeHtml(expected)}</pre></section>`}`;
+    }
+
+    renderJudgeResult(judgeData) {
         const verdict = judgeData.verdict || 'Wrong Answer';
         const passed = Number(judgeData.passed || 0);
         const total = Number(judgeData.total || 0);
-        const failed = Math.max(total - passed, 0);
         const details = Array.isArray(judgeData.details) ? judgeData.details : [];
+        const caseList = document.getElementById(`case-list-${this.questionId}`);
+        const summary = document.getElementById(`results-summary-${this.questionId}`);
+        const detailPanel = document.getElementById(`case-detail-${this.questionId}`);
 
-        const verdictClass = verdict === 'Accepted'
-            ? 'output-success'
-            : (verdict === 'Time Limit Exceeded' || verdict === 'Runtime Error' || verdict === 'Compilation Error' ? 'output-error' : 'output-info');
+        this.judgeDetails = details;
+        this.hasJudgeResult = true;
+        this.selectedTestCaseIndex = 0;
+        summary.hidden = false;
+        summary.innerHTML = `<strong>${passed} / ${total} test cases passed</strong>
+            <span class="results-verdict">${this.escapeHtml(verdict)}</span>`;
+        caseList.innerHTML = details.length
+            ? details.map((detail, index) => {
+                const status = String(detail.status || 'Unknown');
+                const isPass = status === 'Pass';
+                return `<button type="button" class="test-case-item ${isPass ? 'is-pass' : 'is-fail'}${index === 0 ? ' is-selected' : ''}" data-case-index="${index}" aria-pressed="${index === 0}">
+                    <i class="fas ${isPass ? 'fa-circle-check' : 'fa-circle-xmark'}" aria-hidden="true"></i>
+                    <span>Test Case ${this.escapeHtml(String(detail.test_case || index + 1))}</span>
+                    <small>${this.escapeHtml(status)}</small>
+                </button>`;
+            }).join('')
+            : '<div class="results-empty">No sample test case details were returned.</div>';
 
-        const detailsHtml = details.map((d) => {
-            const status = d.status || 'Fail';
-            const isPass = status === 'Pass';
-            return `<div style="margin-top:8px; padding:8px; border:1px solid #2f3f46; border-radius:8px;">
-                <div style="font-weight:700; color:${isPass ? '#28a745' : '#dc3545'};">Test Case ${this.escapeHtml(String(d.test_case || ''))}: ${this.escapeHtml(status)}</div>
-                <div><small><strong>Expected:</strong> ${this.escapeHtml(String(d.expected ?? ''))}</small></div>
-                <div><small><strong>Got:</strong> ${this.escapeHtml(String(d.got ?? ''))}</small></div>
-            </div>`;
-        }).join('');
-
-        outputDiv.innerHTML = `<div class="${verdictClass}">
-            <div style="margin-bottom:8px; font-weight:700;">
-                <i class="fas ${verdict === 'Accepted' ? 'fa-check-circle' : 'fa-exclamation-circle'}"></i>
-                Verdict: ${this.escapeHtml(verdict)}
-            </div>
-            <div style="font-weight:600; margin-bottom:8px;">
-                Passed: ${passed}/${total} | Failed: ${failed}/${total}
-            </div>
-            ${detailsHtml || '<small>No sample test case details available.</small>'}
-        </div>`;
+        if (total > details.length && details.length) {
+            caseList.insertAdjacentHTML('beforeend', '<p class="hidden-cases-note">Hidden cases are included in the summary only.</p>');
+        }
+        if (details.length) {
+            this.renderCaseDetails(0);
+        } else {
+            detailPanel.innerHTML = '<div class="results-empty detail-empty"><strong>No sample details available</strong><small>Check the overall verdict above.</small></div>';
+        }
+        this.setResultsView('cases');
 
         return verdict;
     }
 
+    renderCustomResult(message, output, error, state = 'success') {
+        const outputDiv = document.getElementById(`output-${this.questionId}`);
+        const inputEditor = document.getElementById(`input-${this.questionId}`);
+        if (!outputDiv || !inputEditor) return;
+
+        const input = inputEditor.value ? inputEditor.value : '(no input)';
+        const stdout = output ? String(output) : '(no output)';
+        const stderr = error ? String(error) : '';
+        outputDiv.innerHTML = `
+            <section class="result-detail-card">
+                <h4>Compiler Message</h4>
+                <p class="compiler-message ${state === 'error' ? 'is-error' : 'is-success'}">${this.escapeHtml(message)}</p>
+            </section>
+            <section class="result-detail-card">
+                <h4>Input (stdin)</h4>
+                <pre>${this.escapeHtml(input)}</pre>
+            </section>
+            <section class="result-detail-card">
+                <h4>Output (stdout)</h4>
+                <pre>${this.escapeHtml(stdout)}</pre>
+            </section>
+            ${stderr ? `<section class="result-detail-card"><h4>Errors (stderr)</h4><pre>${this.escapeHtml(stderr)}</pre></section>` : ''}`;
+    }
+
     async runCode() {
-        const codeEditor = document.getElementById(`code-${this.questionId}`);
         const inputEditor = document.getElementById(`input-${this.questionId}`);
         const outputDiv = document.getElementById(`output-${this.questionId}`);
         const langSelect = document.getElementById(`lang-${this.questionId}`);
@@ -346,25 +544,41 @@ echo "Hello, World!\\n";
         const statusSpan = document.getElementById(`status-${this.questionId}`);
         const statsDiv = document.getElementById(`stats-${this.questionId}`);
 
-        const code = codeEditor.value.trim();
+        const code = this.getCode().trim();
         const input = inputEditor.value;
         const language = langSelect.value;
+        const runMode = this.container.querySelector('[data-results-view].is-active')?.dataset.resultsView || 'cases';
 
         if (!code) {
-            outputDiv.innerHTML = '<div class="output-error"><i class="fas fa-exclamation-triangle"></i> Please enter some code to run.</div>';
+            this.renderCustomResult('Please enter some code to run.', '', '', 'error');
+            this.setResultsView('custom');
             return;
         }
 
-        // Show loading state
         const startTime = performance.now();
-        outputDiv.innerHTML = `<div class="output-loading">
-            <i class="fas fa-spinner fa-spin"></i> Compiling and executing ${language.toUpperCase()} code...
-            <br><small>Please wait, this may take a few seconds...</small>
-        </div>`;
+        const summary = document.getElementById(`results-summary-${this.questionId}`);
+        const caseList = document.getElementById(`case-list-${this.questionId}`);
+        const caseDetail = document.getElementById(`case-detail-${this.questionId}`);
+        if (runMode === 'cases') {
+            this.hasJudgeResult = false;
+            this.judgeDetails = [];
+            caseList.innerHTML = '<div class="results-empty">Evaluating sample cases...</div>';
+        }
+        this.setResultsView(runMode);
+        if (runMode === 'cases') {
+            summary.hidden = false;
+            summary.textContent = `Running ${language.toUpperCase()} test cases...`;
+            caseDetail.innerHTML = `<div class="output-loading">
+                <i class="fas fa-spinner fa-spin"></i> Running test cases...
+            </div>`;
+        } else {
+            outputDiv.innerHTML = `<div class="output-loading">
+                <i class="fas fa-spinner fa-spin"></i> Running custom input...
+            </div>`;
+        }
         runBtn.disabled = true;
         runBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Running...';
-        statusSpan.textContent = 'Executing...';
-        statusSpan.style.color = '#17a2b8';
+        this.setStatus('Executing...', 'info');
 
         try {
             const readCompilerResponse = async (response) => {
@@ -393,7 +607,8 @@ echo "Hello, World!\\n";
                     code: code,
                     language: language,
                     input: input,
-                    question_id: String(this.questionId)
+                    question_id: String(this.questionId),
+                    custom_run: runMode === 'custom'
                 })
             });
 
@@ -424,7 +639,7 @@ echo "Hello, World!\\n";
                         throw new Error(statusData.error || 'The compiler service is temporarily unavailable. Please try again shortly.');
                     }
                     if (['queued', 'pending', 'received', 'started', 'retry'].includes(statusData.status)) {
-                        statusSpan.textContent = `Compiler queue: ${statusData.status}`;
+                        this.setStatus(`Compiler queue: ${statusData.status}`, 'info');
                         continue;
                     }
                     data = statusData;
@@ -447,6 +662,8 @@ echo "Hello, World!\\n";
 
             const endTime = performance.now();
             const executionTime = Math.round(endTime - startTime);
+            statsDiv.style.display = 'block';
+            statsDiv.querySelector('.exec-time').textContent = executionTime;
 
             // Auto-update language selector if backend detected a different language
             if (data.language && langSelect.value !== data.language) {
@@ -455,93 +672,45 @@ echo "Hello, World!\\n";
             }
 
             const isConfigErrorVerdict = String(data.verdict || '').toLowerCase() === 'configuration error';
-            const judgeData = (!isConfigErrorVerdict && data.verdict)
-                ? {
-                    verdict: data.verdict,
-                    passed: data.passed,
-                    total: data.total,
-                    details: data.details
-                }
-                : (data.judge && data.judge.verdict ? data.judge : null);
+            const judgeData = runMode === 'custom'
+                ? null
+                : (!isConfigErrorVerdict && data.verdict)
+                    ? {
+                        verdict: data.verdict,
+                        passed: data.passed,
+                        total: data.total,
+                        details: data.details
+                    }
+                    : (data.judge && data.judge.verdict ? data.judge : null);
 
             if (judgeData) {
-                const verdict = this.renderJudgeResult(outputDiv, judgeData);
-                statusSpan.textContent = verdict;
-                statusSpan.style.color = verdict === 'Accepted' ? '#28a745' : '#dc3545';
+                const verdict = this.renderJudgeResult(judgeData);
+                this.setStatus(verdict, verdict === 'Accepted' ? 'success' : 'error');
             } else if (data.success === true) {
-                let output = '';
-
-                // Show execution time
-                statsDiv.style.display = 'block';
-                statsDiv.querySelector('.exec-time').textContent = executionTime;
-
-                if (data.output) {
-                    output += `<div class="output-success">
-                        <div style="margin-bottom: 8px; font-weight: 600; color: #28a745;">
-                            <i class="fas fa-check-circle"></i> Program Output:
-                        </div>
-                        <pre style="margin: 0; white-space: pre-wrap;">${this.escapeHtml(data.output)}</pre>
-                    </div>`;
-                }
-
-                if (data.error) {
-                    output += `<div class="output-error" style="margin-top: 10px;">
-                        <div style="margin-bottom: 8px; font-weight: 600;">
-                            <i class="fas fa-exclamation-circle"></i> Warnings/Errors:
-                        </div>
-                        <pre style="margin: 0; white-space: pre-wrap;">${this.escapeHtml(data.error)}</pre>
-                    </div>`;
-                }
-
-                if (!data.output && !data.error) {
-                    output = `<div class="output-info">
-                        <i class="fas fa-info-circle"></i> Code executed successfully with no output.
-                        <br><small>Execution time: ${executionTime}ms</small>
-                    </div>`;
-                }
-
-                outputDiv.innerHTML = output;
-                statusSpan.textContent = 'Success!';
-                statusSpan.style.color = '#28a745';
+                this.renderCustomResult('Success', data.output, data.error);
+                this.setResultsView('custom');
+                this.setStatus('Success!', 'success');
 
             } else {
-                outputDiv.innerHTML = `<div class="output-error">
-                    <div style="margin-bottom: 8px; font-weight: 600;">
-                        <i class="fas fa-times-circle"></i> Compilation/Execution Error:
-                    </div>
-                    <pre style="margin: 0; white-space: pre-wrap;">${this.escapeHtml(data.error)}</pre>
-                    <hr style="border-color: #444; margin: 12px 0;">
-                    <small style="color: #888;">
-                        <i class="fas fa-lightbulb"></i> <strong>Tips:</strong><br>
-                        • Check your syntax carefully<br>
-                        • Ensure all required imports/includes are present<br>
-                        • Verify variable names and types<br>
-                        • Test with the template first if unsure
-                    </small>
-                </div>`;
-                statusSpan.textContent = 'Error';
-                statusSpan.style.color = '#dc3545';
+                this.renderCustomResult('Compilation/Execution Error', '', data.error, 'error');
+                this.setResultsView('custom');
+                this.setStatus('Error', 'error');
             }
         } catch (error) {
-            outputDiv.innerHTML = `<div class="output-error">
-                <div style="margin-bottom: 8px; font-weight: 600;">
-                    <i class="fas fa-exclamation-circle"></i> Compiler unavailable:
-                </div>
-                <pre style="margin: 0;">${this.escapeHtml(error.toString())}</pre>
-                <hr style="border-color: #444; margin: 12px 0;">
-                <small style="color: #888;">Your code has not been evaluated. Please try again shortly.</small>
-            </div>`;
-            statusSpan.textContent = 'Error';
-            statusSpan.style.color = '#dc3545';
+            this.renderCustomResult('Compiler unavailable', '', error.toString(), 'error');
+            this.setResultsView('custom');
+            this.setStatus('Error', 'error');
         } finally {
             runBtn.disabled = false;
-            runBtn.innerHTML = '<i class="fas fa-play"></i> Run Code';
+            const activeView = this.container.querySelector('[data-results-view].is-active')?.dataset.resultsView;
+            runBtn.innerHTML = activeView === 'custom'
+                ? '<i class="fas fa-play"></i> Run Custom'
+                : '<i class="fas fa-play"></i> Run Code';
 
             // Reset status after delay
             setTimeout(() => {
                 if (statusSpan.textContent !== 'Ready') {
-                    statusSpan.textContent = 'Ready';
-                    statusSpan.style.color = '#28a745';
+                    this.setStatus('Ready');
                 }
             }, 3000);
         }
@@ -549,17 +718,23 @@ echo "Hello, World!\\n";
 
     clearCode() {
         if (confirm('Are you sure you want to clear your code?')) {
-            document.getElementById(`code-${this.questionId}`).value = '';
-            document.getElementById(`output-${this.questionId}`).innerHTML = '<div class="output-placeholder">Click \'Run\' to execute your code</div>';
+            this.setCode('');
+            this.showOutputPlaceholder(document.getElementById(`output-${this.questionId}`));
         }
     }
 
     getCode() {
-        return document.getElementById(`code-${this.questionId}`).value;
+        return this.codeMirror
+            ? this.codeMirror.getValue()
+            : document.getElementById(`code-${this.questionId}`).value;
     }
 
     setCode(code) {
-        document.getElementById(`code-${this.questionId}`).value = code;
+        if (this.codeMirror) {
+            this.codeMirror.setValue(code);
+        } else {
+            document.getElementById(`code-${this.questionId}`).value = code;
+        }
     }
 
     getCSRFToken() {

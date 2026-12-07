@@ -170,6 +170,41 @@ def _run_compiler_job_in_sandbox(payload):
     return execute_java_synchronously(payload)
 
 
+def _attach_sample_test_inputs(result, test_cases):
+    details = result.get("details") if isinstance(result, dict) else None
+    if not isinstance(details, list):
+        return result
+
+    if isinstance(test_cases, dict):
+        sample_cases = test_cases.get("sample_test_cases") or []
+    elif isinstance(test_cases, list):
+        sample_cases = test_cases
+    else:
+        sample_cases = []
+
+    visible_details = []
+    for fallback_index, detail in enumerate(details):
+        if not isinstance(detail, dict):
+            continue
+
+        try:
+            case_index = int(detail.get("test_case", fallback_index + 1)) - 1
+        except (TypeError, ValueError):
+            case_index = fallback_index
+        if case_index < 0:
+            case_index = fallback_index
+
+        if case_index >= len(sample_cases) or not isinstance(sample_cases[case_index], dict):
+            continue
+
+        test_case = sample_cases[case_index]
+        detail["input"] = str(test_case.get("input", test_case.get("stdin", "")) or "")
+        visible_details.append(detail)
+
+    result["details"] = visible_details
+    return result
+
+
 def _synchronous_compiler_response(payload, language):
     from .compiler_sync_client import CompilerSyncError
 
@@ -183,7 +218,7 @@ def _synchronous_compiler_response(payload, language):
             'language': language,
         }, status=exc.status_code)
 
-    return JsonResponse(result)
+    return JsonResponse(_attach_sample_test_inputs(result, payload.get('test_cases')))
 
 
 def run_code_with_input(code, language, input_data, timeout_seconds=3):
@@ -3200,6 +3235,7 @@ def evaluate_code_with_test_cases(code, language, test_cases, max_score=None):
         sandbox_result = _run_compiler_job_in_sandbox(payload)
         if not isinstance(sandbox_result, dict):
             raise RuntimeError("Java compiler worker returned an invalid result")
+        sandbox_result = _attach_sample_test_inputs(sandbox_result, sample_cases)
         return {
             "verdict": sandbox_result.get("verdict", "Runtime Error"),
             "passed": int(sandbox_result.get("passed", 0)),
@@ -3248,6 +3284,7 @@ def evaluate_code_with_test_cases(code, language, test_cases, max_score=None):
             sample_details.append({
                 "test_case": idx + 1,
                 "status": status,
+                "input": tc["input"],
                 "expected": expected,
                 "got": got,
                 "passed": (status == "Pass")
@@ -3361,6 +3398,7 @@ def compile_code_exam(request):
         language = data.get('language', 'python').lower()
         user_input = data.get('input', '')
         question_id = data.get('question_id')
+        custom_run = data.get('custom_run') is True
         
         from django.http import JsonResponse as DjangoJsonResponse
         def JsonResponse(dict_data, *args, **kwargs):
@@ -3380,7 +3418,7 @@ def compile_code_exam(request):
         #     language = detected_language
 
         # Judge mode for exam code questions (HackerRank-style): evaluate against stored test cases
-        if question_id:
+        if question_id and not custom_run:
             try:
                 question = None
                 is_uuid = False

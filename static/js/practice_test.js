@@ -593,8 +593,18 @@
 
         const qid = block.dataset.questionId;
         const compilerContainer = document.getElementById(`practice-compiler-container-${qid}`);
+        const codingLayout = document.getElementById(`practice-coding-question-layout-${qid}`);
+        if (codingLayout) codingLayout.style.display = isActive ? "grid" : "none";
         if (compilerContainer) compilerContainer.style.display = isActive ? "block" : "none";
       });
+      const activeBlock = questionBlocks[currentIndex];
+      const activeCodingLayout = activeBlock
+        ? document.getElementById(`practice-coding-question-layout-${activeBlock.dataset.questionId}`)
+        : null;
+      document.body.classList.toggle(
+        "code-question-active",
+        Boolean(activeCodingLayout && matchesFilter(activeBlock, currentIndex))
+      );
 
       prevBtn.disabled = !hasPrevVisible();
       nextBtn.hidden = !hasNextVisible();
@@ -748,15 +758,7 @@
             div.appendChild(document.createElement("br"));
           });
         }
-        else if (q.type === "CODE") {
-          // Create note in question block
-          const codeNote = document.createElement("p");
-          codeNote.textContent = "Write your code below:";
-          codeNote.style.marginTop = "10px";
-          codeNote.style.fontWeight = "500";
-          div.appendChild(codeNote);
-        }
-        else {
+        else if (q.type !== "CODE") {
           const textarea = document.createElement("textarea");
           textarea.name = `q_${escapeHtml(q.id)}`;
           textarea.rows = 4;
@@ -768,16 +770,23 @@
           div.appendChild(textarea);
         }
 
-        questionContainer.appendChild(div);
-
-        // Initialize compiler AFTER adding to DOM - render it OUTSIDE the question block
         if (q.type === "CODE") {
+          const codingLayout = document.createElement("div");
+          codingLayout.id = `practice-coding-question-layout-${q.id}`;
+          codingLayout.className = "coding-question-layout";
+
+          const promptPane = document.createElement("aside");
+          promptPane.className = "coding-question-prompt";
+          promptPane.appendChild(div);
+
           const compilerWrapper = document.createElement("div");
           compilerWrapper.id = `practice-compiler-container-${q.id}`;
-          compilerWrapper.style.marginBottom = "30px";
-          questionContainer.appendChild(compilerWrapper);
+          codingLayout.append(promptPane, compilerWrapper);
+          questionContainer.appendChild(codingLayout);
 
-          practiceCompilers[q.id] = new ExamCompiler(`practice-compiler-container-${q.id}`, q.id, q, '/practicetest/api/compile-code/', 'practiceCompilers');
+          practiceCompilers[q.id] = new ExamCompiler(`practice-compiler-container-${q.id}`, q.id, '/practicetest/api/compile-code/', 'practiceCompilers');
+        } else {
+          questionContainer.appendChild(div);
         }
       });
 

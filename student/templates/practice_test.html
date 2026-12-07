@@ -14,9 +14,10 @@
      data-get-performance="{% url 'student_get_performance' %}">
 </div>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
-<link rel="stylesheet" href="{% static 'css/exam.css' %}?v=3.6">
+<link rel="stylesheet" href="{% static 'css/exam.css' %}?v=4.1">
 <link rel="stylesheet" href="{% static 'css/practice_test.css' %}?v=3.0">
-<link rel="stylesheet" href="{% static 'css/exam_compiler.css' %}?v=2.6">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
+<link rel="stylesheet" href="{% static 'css/exam_compiler.css' %}?v=3.12">
 {% endblock %}
 
 {% block content %}
@@ -66,6 +67,14 @@
 
 {% block extra_script %}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js" integrity="sha384-DhxhYObIMeMNGyAG7iK11OHzBIKyEIeRL0ad1iFPAOwZB8iirUlTT0O/WJJUk8+o" crossorigin="anonymous"></script>
-<script src="{% static 'js/exam_compiler.js' %}?v=2.14" nonce="{{ request.csp_nonce }}"></script>
-<script src="{% static 'js/practice_test.js' %}?v=4.0" nonce="{{ request.csp_nonce }}"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/selection/active-line.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/clike/clike.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/xml/xml.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/php/php.min.js"></script>
+<script src="{% static 'js/exam_compiler.js' %}?v=2.28" nonce="{{ request.csp_nonce }}"></script>
+<script src="{% static 'js/practice_test.js' %}?v=4.3" nonce="{{ request.csp_nonce }}"></script>
 {% endblock %}

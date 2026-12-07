@@ -117,28 +117,54 @@ class ProductionJavaJudgeTests(SimpleTestCase):
     def test_java_judge_runs_synchronously_in_production(self, run_sandboxed):
         run_sandboxed.return_value = {
             'verdict': 'Accepted',
-            'passed': 1,
-            'total': 1,
-            'details': [{'test_case': 1, 'status': 'Pass', 'got': '3'}],
+            'passed': 2,
+            'total': 2,
+            'details': [
+                {'test_case': 1, 'status': 'Pass', 'got': '3'},
+                {'test_case': 2, 'status': 'Pass', 'got': 'hidden'},
+            ],
         }
 
         with self.settings(COMPILER_USE_SANDBOX=True):
             result = evaluate_code_with_test_cases(
                 'public class Main { public static void main(String[] args) { System.out.println(3); } }',
                 'java',
-                [{'input': '', 'output': '3'}],
+                {
+                    'sample_test_cases': [{'input': '3', 'output': '3'}],
+                    'hidden_test_cases': [{'input': 'secret', 'output': 'hidden'}],
+                },
             )
 
         self.assertEqual(result['verdict'], 'Accepted')
-        self.assertEqual(result['passed'], 1)
+        self.assertEqual(result['passed'], 2)
+        self.assertEqual(len(result['details']), 1)
+        self.assertEqual(result['details'][0]['input'], '3')
+        self.assertNotIn('secret', str(result['details']))
         run_sandboxed.assert_called_once_with({
             'code': 'public class Main { public static void main(String[] args) { System.out.println(3); } }',
             'language': 'java',
             'test_cases': {
-                'sample_test_cases': [{'input': '', 'output': '3'}],
-                'hidden_test_cases': [],
+                'sample_test_cases': [{'input': '3', 'output': '3'}],
+                'hidden_test_cases': [{'input': 'secret', 'output': 'hidden'}],
             },
         })
+
+    @patch('exam.views.run_code_with_input')
+    def test_judge_returns_inputs_for_sample_cases_but_not_hidden_cases(self, run_code):
+        run_code.return_value = {'status': 'pass', 'output': '3', 'error': ''}
+
+        result = evaluate_code_with_test_cases(
+            'print(input())',
+            'python',
+            {
+                'sample_test_cases': [{'input': '3', 'output': '3'}],
+                'hidden_test_cases': [{'input': 'secret', 'output': 'secret'}],
+            },
+        )
+
+        self.assertEqual(result['details'][0]['input'], '3')
+        self.assertEqual(len(result['details']), 1)
+        self.assertNotIn('secret', str(result['details']))
 
     @patch('exam.views._run_compiler_job_in_sandbox')
     def test_java_run_code_returns_synchronous_compiler_result(self, run_sandboxed):
@@ -167,6 +193,49 @@ class ProductionJavaJudgeTests(SimpleTestCase):
                 'code': 'public class Main { public static void main(String[] args) {} }',
                 'language': 'java',
                 'input': '',
+        })
+
+    @patch('exam.views._run_compiler_job_in_sandbox')
+    @patch('exam.views.ExamQuestion.objects.filter')
+    def test_java_custom_run_skips_question_judging(self, filter_questions, run_sandboxed):
+        run_sandboxed.return_value = {
+            'success': True,
+            'verdict': 'Accepted',
+            'passed': 1,
+            'total': 1,
+            'details': [
+                {'test_case': 1, 'status': 'Pass', 'expected': None, 'got': 'custom output', 'passed': True},
+            ],
+            'output': 'custom output',
+            'language': 'java',
+        }
+        request = RequestFactory().post(
+            '/exam/api/compile-code/',
+            data=json.dumps({
+                'code': 'public class Main { public static void main(String[] args) {} }',
+                'language': 'java',
+                'input': 'custom input',
+                'question_id': '42',
+                'custom_run': True,
+            }),
+            content_type='application/json',
+        )
+        request.user = AnonymousUser()
+        request.session = {'pre_assessment_candidate': True}
+
+        with self.settings(COMPILER_USE_SANDBOX=True):
+            response = compile_code_exam(request)
+
+        self.assertEqual(response.status_code, 200)
+        result = json.loads(response.content)
+        self.assertTrue(result['success'])
+        self.assertEqual(result['output'], 'custom output')
+        self.assertEqual(result['verdict'], 'Accepted')
+        filter_questions.assert_not_called()
+        run_sandboxed.assert_called_once_with({
+            'code': 'public class Main { public static void main(String[] args) {} }',
+            'language': 'java',
+            'input': 'custom input',
         })
 
     @patch('exam.views._run_compiler_job_in_sandbox')
