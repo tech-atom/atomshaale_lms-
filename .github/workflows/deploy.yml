@@ -40,6 +40,9 @@ jobs:
             echo "Applying Database Migrations (using new image)..."
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml run --rm --interactive=false -T web python manage.py migrate --noinput
 
+            echo "Updating Web and Celery Containers..."
+            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml up -d web celery-email celery-compiler compiler-sync
+
             echo "Collecting and Syncing Static Files (from new image)..."
             sudo mkdir -p /opt/atomm_lms/staticfiles /opt/atomm_lms/staticfiles.next
             sudo rm -rf /opt/atomm_lms/staticfiles.next/*
@@ -48,19 +51,17 @@ jobs:
               tar -C /tmp/staticfiles -cf - .
             ' | sudo tar -C /opt/atomm_lms/staticfiles.next -xf -
             test -n "$(ls -A /opt/atomm_lms/staticfiles.next)"
-            test -s /opt/atomm_lms/staticfiles.next/staticfiles.json
-            test -n "$(find /opt/atomm_lms/staticfiles.next/js -maxdepth 1 -type f -name 'exam_compiler.*.js' -print -quit)"
             if command -v rsync >/dev/null 2>&1; then
-              sudo rsync -a /opt/atomm_lms/staticfiles.next/ /opt/atomm_lms/staticfiles/
+              sudo rsync -a --delete /opt/atomm_lms/staticfiles.next/ /opt/atomm_lms/staticfiles/
             else
+              sudo find /opt/atomm_lms/staticfiles -mindepth 1 -delete
               sudo cp -a /opt/atomm_lms/staticfiles.next/. /opt/atomm_lms/staticfiles/
             fi
             sudo rm -rf /opt/atomm_lms/staticfiles.next
             sudo chmod -R a+rX /opt/atomm_lms/staticfiles
+            grep -Fq 'attempt < 30' /opt/atomm_lms/staticfiles/js/exam_compiler.js
+            grep -Fq 'attempt < 30' /opt/atomm_lms/staticfiles/js/company_prep_test.js
             sudo systemctl reload nginx
-
-            echo "Updating Web and Celery Containers..."
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml up -d web celery-email celery-compiler compiler-sync
 
             echo "Verifying Celery Redis transport against the deployed broker..."
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python -c 'import celery, kombu, redis; from atomm_lms.celery import app; c = app.connection_for_write(); c.ensure_connection(max_retries=1); ch = c.channel(); ch.close(); c.release(); print(f"celery={celery.__version__}, kombu={kombu.__version__}, redis={redis.__version__}")'
@@ -124,6 +125,7 @@ jobs:
             git reset --hard origin/main
 
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --parallel 1 --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml build web celery-email celery-compiler compiler-sync compiler-sandbox
+            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml up -d web celery-email celery-compiler compiler-sync
 
             sudo mkdir -p /opt/atomm_lms/staticfiles /opt/atomm_lms/staticfiles.next
             sudo rm -rf /opt/atomm_lms/staticfiles.next/*
@@ -132,18 +134,15 @@ jobs:
               tar -C /tmp/staticfiles -cf - .
             ' | sudo tar -C /opt/atomm_lms/staticfiles.next -xf -
             test -n "$(ls -A /opt/atomm_lms/staticfiles.next)"
-            test -s /opt/atomm_lms/staticfiles.next/staticfiles.json
-            test -n "$(find /opt/atomm_lms/staticfiles.next/js -maxdepth 1 -type f -name 'exam_compiler.*.js' -print -quit)"
             if command -v rsync >/dev/null 2>&1; then
-              sudo rsync -a /opt/atomm_lms/staticfiles.next/ /opt/atomm_lms/staticfiles/
+              sudo rsync -a --delete /opt/atomm_lms/staticfiles.next/ /opt/atomm_lms/staticfiles/
             else
+              sudo find /opt/atomm_lms/staticfiles -mindepth 1 -delete
               sudo cp -a /opt/atomm_lms/staticfiles.next/. /opt/atomm_lms/staticfiles/
             fi
             sudo rm -rf /opt/atomm_lms/staticfiles.next
             sudo chmod -R a+rX /opt/atomm_lms/staticfiles
             sudo systemctl reload nginx
-
-            sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml up -d web celery-email celery-compiler compiler-sync
 
             sudo docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python manage.py shell -c 'import time; from exam.views import _run_compiler_job_in_sandbox; code = "public class Main { public static void main(String[] args) { System.out.println(3); } }"; started = time.monotonic(); output = _run_compiler_job_in_sandbox({"code": code, "language": "java", "input": ""}); elapsed = time.monotonic() - started; assert output["success"] and output["details"][0]["got"].strip() == "3", output; print(f"Synchronous Java compile-and-run passed in {elapsed:.2f}s")'
             sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml exec -T web python -c 'import celery, kombu, redis; from atomm_lms.celery import app; c = app.connection_for_write(); c.ensure_connection(max_retries=1); ch = c.channel(); ch.close(); c.release(); print(f"celery={celery.__version__}, kombu={kombu.__version__}, redis={redis.__version__}")'
@@ -162,15 +161,9 @@ jobs:
             echo "============================================="
             INVALIDATION_ID=$(aws cloudfront create-invalidation --distribution-id E1AYTT6AU835YB --paths '/*' --query 'Invalidation.Id' --output text)
             aws cloudfront wait invalidation-completed --distribution-id E1AYTT6AU835YB --id "$INVALIDATION_ID"
-            COMPILER_JS_URL=$(sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml run --rm --interactive=false -T --no-deps web python -c 'from django.contrib.staticfiles.storage import staticfiles_storage; print(staticfiles_storage.url("js/exam_compiler.js"))')
-            COMPILER_CSS_URL=$(sudo env DOCKER_GID="$DOCKER_GID" docker compose --env-file .env.production -f docker-compose.production.yml -f docker-compose.override.yml run --rm --interactive=false -T --no-deps web python -c 'from django.contrib.staticfiles.storage import staticfiles_storage; print(staticfiles_storage.url("css/exam_compiler.css"))')
-            COMPILER_JS_PATH=${COMPILER_JS_URL#/static/}
-            COMPILER_CSS_PATH=${COMPILER_CSS_URL#/static/}
-            test -f "/opt/atomm_lms/staticfiles/$COMPILER_JS_PATH"
-            test -f "/opt/atomm_lms/staticfiles/$COMPILER_CSS_PATH"
-            curl -fsS "https://lms.atomshaale.com$COMPILER_JS_URL" | cmp - "/opt/atomm_lms/staticfiles/$COMPILER_JS_PATH"
-            curl -fsS "https://lms.atomshaale.com$COMPILER_CSS_URL" | cmp - "/opt/atomm_lms/staticfiles/$COMPILER_CSS_PATH"
-            echo "Public hashed compiler assets verified after CloudFront invalidation."
+            curl -fsS 'https://lms.atomshaale.com/static/js/exam_compiler.js?v=2.14' | grep -Fq 'attempt < 30'
+            curl -fsS 'https://lms.atomshaale.com/static/js/company_prep_test.js?v=1.3' | grep -Fq 'attempt < 30'
+            echo "Public compiler assets verified after CloudFront invalidation."
 
             echo "============================================="
             echo "SUCCESS: ALL SERVERS DEPLOYED AUTOMATICALLY!"
